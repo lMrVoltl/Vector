@@ -17,6 +17,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -46,10 +47,12 @@ class VectorVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1001
     }
 
-    private var tunInterface: ParcelFileDescriptor? = null
-    private var byeDpiProcess: Process? = null
-    private var singBoxProcess: Process? = null
-    private var isRunning = false
+    private val vpnExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var tunInterface: ParcelFileDescriptor? = null
+    @Volatile private var byeDpiProcess: Process? = null
+    @Volatile private var singBoxProcess: Process? = null
+    @Volatile private var lastSingBoxOutput: String = ""
+    @Volatile private var isRunning = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -63,16 +66,34 @@ class VectorVpnService : VpnService() {
                 val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "bypass"
                 val splitApps = intent.getStringArrayListExtra(EXTRA_SPLIT_APPS) ?: arrayListOf()
                 val singBoxConfig = intent.getStringExtra(EXTRA_SINGBOX_CONFIG)
-                startTunnel(mode, nodeName, byeDpiArgs, dns, mtu, splitMode, splitApps, singBoxConfig)
+
+                createNotificationChannel()
+                val notification = buildNotification("$nodeName • $mode")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+
+                vpnExecutor.execute {
+                    startTunnel(mode, byeDpiArgs, dns, mtu, splitMode, splitApps, singBoxConfig)
+                }
             }
-            ACTION_STOP -> stopTunnel()
+            ACTION_STOP -> {
+                vpnExecutor.execute {
+                    stopTunnelInternal(stopService = true)
+                }
+            }
         }
         return START_STICKY
     }
 
     private fun startTunnel(
         mode: String,
-        nodeName: String,
         byeDpiArgs: String,
         dns: String,
         mtu: Int,
@@ -81,18 +102,6 @@ class VectorVpnService : VpnService() {
         singBoxConfig: String?
     ) {
         if (isRunning) stopTunnelInternal(stopService = false)
-        createNotificationChannel()
-        val notification = buildNotification("$nodeName • $mode")
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
 
         if (mode == "byedpi" || mode == "hybrid") {
             startByeDpi(byeDpiArgs)
@@ -101,15 +110,16 @@ class VectorVpnService : VpnService() {
         val socksPort = if (mode == "byedpi") {
             if (!waitForLocalPort(1080, byeDpiProcess)) {
                 emitLog("ERROR", "ByeDPI", "Порт 1080 не открылся")
-                stopTunnel()
+                stopTunnelInternal(stopService = true)
                 return
             }
             1080
         } else {
             val port = launchSingBoxWithRetry(singBoxConfig)
             if (port <= 0) {
-                emitLog("ERROR", "sing-box", "Ядро не смогло открыть локальный SOCKS-порт")
-                stopTunnel()
+                val detail = lastSingBoxOutput.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                emitLog("ERROR", "sing-box", "Ядро не смогло открыть локальный SOCKS-порт$detail")
+                stopTunnelInternal(stopService = true)
                 return
             }
             port
@@ -146,7 +156,7 @@ class VectorVpnService : VpnService() {
         val pfd = builder.establish()
         if (pfd == null) {
             emitLog("ERROR", "TUN", "Android не выдал TUN-интерфейс")
-            stopTunnel()
+            stopTunnelInternal(stopService = true)
             return
         }
         tunInterface = pfd
@@ -172,7 +182,7 @@ class VectorVpnService : VpnService() {
             notifyState(true)
         } catch (e: Throwable) {
             emitLog("ERROR", "TProxy", "Ошибка запуска туннеля: ${e.message}")
-            stopTunnel()
+            stopTunnelInternal(stopService = true)
         }
     }
 
@@ -201,11 +211,11 @@ class VectorVpnService : VpnService() {
     }
 
     private fun waitForLocalPort(port: Int, proc: Process?): Boolean {
-        val deadline = System.currentTimeMillis() + 2500L
+        val deadline = System.currentTimeMillis() + 3000L
         while (System.currentTimeMillis() < deadline) {
             if (proc != null && !proc.isAlive) return false
             val ready = runCatching {
-                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 200) }
                 true
             }.getOrDefault(false)
             if (ready) return true
@@ -249,6 +259,7 @@ class VectorVpnService : VpnService() {
         }
 
         return try {
+            lastSingBoxOutput = ""
             killProcessCleanly(singBoxProcess)
             val proc = ProcessBuilder(
                 binary.absolutePath,
@@ -263,6 +274,7 @@ class VectorVpnService : VpnService() {
                     proc.inputStream.bufferedReader().forEachLine { line ->
                         val trimmed = line.replace(Regex("\u001B\\[[0-9;]*m"), "").trim()
                         if (trimmed.isNotEmpty()) {
+                            lastSingBoxOutput = trimmed.take(180)
                             val level = when {
                                 trimmed.contains("ERROR", true) || trimmed.contains("FATAL", true) -> "ERROR"
                                 trimmed.contains("WARN", true) -> "WARN"
@@ -319,8 +331,6 @@ class VectorVpnService : VpnService() {
         }
     }
 
-    private fun stopTunnel() = stopTunnelInternal(stopService = true)
-
     private fun notifyState(running: Boolean) {
         getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
             .edit()
@@ -371,7 +381,8 @@ class VectorVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        stopTunnelInternal(stopService = true)
+        stopTunnelInternal(stopService = false)
+        vpnExecutor.shutdownNow()
         super.onDestroy()
     }
 }
