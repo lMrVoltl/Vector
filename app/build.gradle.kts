@@ -23,6 +23,7 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file("vector.p12")
+            storeType = "PKCS12"
             storePassword = "voltvector"
             keyAlias = "vector"
             keyPassword = "voltvector"
