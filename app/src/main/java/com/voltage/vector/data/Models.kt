@@ -12,6 +12,44 @@ enum class ThemeMode(val key: String, val label: String) {
     LIGHT("light", "Светлая")
 }
 
+enum class ServerViewMode(val key: String, val label: String) {
+    ARC("arc", "Дуга"),
+    LIST("list", "Список")
+}
+
+enum class SplitAppMode(val key: String, val label: String) {
+    ALL("all", "Все приложения"),
+    BYPASS("bypass", "Кроме выбранных"),
+    ONLY("only", "Только выбранные")
+}
+
+enum class DomainRuleAction(val key: String, val label: String) {
+    PROXY("proxy", "Прокси"),
+    DIRECT("direct", "Напрямую"),
+    BYEDPI("byedpi", "ByeDPI"),
+    BLOCK("block", "Блок")
+}
+
+data class DomainRule(
+    val id: String,
+    val domain: String,
+    val action: DomainRuleAction
+)
+
+enum class LogLevel(val label: String) {
+    INFO("INFO"),
+    WARN("WARN"),
+    ERROR("ERROR")
+}
+
+data class LogEntry(
+    val id: String,
+    val timestamp: String,
+    val level: LogLevel,
+    val tag: String,
+    val message: String
+)
+
 data class SubscriptionItem(
     val id: String,
     val name: String,
@@ -40,6 +78,9 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val hapticsEnabled: Boolean = true,
     val routingMode: RoutingMode = RoutingMode.AUTO,
+    val serverViewMode: ServerViewMode = ServerViewMode.ARC,
+    val sendHwid: Boolean = true,
+    val hwid: String = "",
     val pingIntervalSec: Int = 180,
     val pingToleranceMs: Int = 80,
     val testUrl: String = "https://www.gstatic.com/generate_204",
@@ -49,5 +90,9 @@ data class AppSettings(
     val bypassLan: Boolean = true,
     val dnsServer: String = "1.1.1.1",
     val byeDpiArgs: String = "--split 1 --disorder 1 --auto=torst",
-    val selectedNodeId: String = "AUTO_BEST"
+    val selectedNodeId: String = "AUTO_BEST",
+    val splitAppMode: SplitAppMode = SplitAppMode.BYPASS,
+    val selectedAppPackages: Set<String> = emptySet(),
+    val domainRules: List<DomainRule> = emptyList(),
+    val autoRuleSets: Set<String> = setOf("ru_direct", "youtube_byedpi")
 )

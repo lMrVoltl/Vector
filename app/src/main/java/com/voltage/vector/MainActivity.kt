@@ -18,6 +18,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -41,8 +47,11 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TrackChanges
+import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -65,20 +74,27 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.voltage.vector.data.AppSettings
 import com.voltage.vector.data.RoutingMode
 import com.voltage.vector.data.ServerNode
+import com.voltage.vector.data.ServerViewMode
 import com.voltage.vector.data.SubscriptionItem
 import com.voltage.vector.data.SubscriptionParser
 import com.voltage.vector.data.ThemeMode
+import com.voltage.vector.data.VectorLogger
 import com.voltage.vector.data.VectorRepository
 import com.voltage.vector.service.VectorVpnService
 import com.voltage.vector.ui.components.ArcServerItem
 import com.voltage.vector.ui.components.ServerArcCarousel
+import com.voltage.vector.ui.components.ServerListCard
 import com.voltage.vector.ui.components.bounceClick
 import com.voltage.vector.ui.components.hyperOsTabTransition
+import com.voltage.vector.ui.screens.AnalysisScreen
+import com.voltage.vector.ui.screens.RoutesScreen
 import com.voltage.vector.ui.screens.SettingsScreen
 import com.voltage.vector.ui.screens.SubscriptionsScreen
 import com.voltage.vector.ui.theme.VoltVectorTheme
@@ -103,6 +119,8 @@ class MainActivity : ComponentActivity() {
     ) { result ->
         if (result.resultCode == RESULT_OK) {
             startVpnService()
+        } else {
+            VectorLogger.warn("VPN", "Пользователь отклонил системное разрешение VPN")
         }
     }
 
@@ -114,6 +132,7 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == VectorVpnService.ACTION_STATE_CHANGED) {
                 isConnected = intent.getBooleanExtra(VectorVpnService.EXTRA_IS_RUNNING, false)
+                VectorLogger.info("VPN", if (isConnected) "Туннель запущен" else "Туннель остановлен")
             }
         }
     }
@@ -128,6 +147,7 @@ class MainActivity : ComponentActivity() {
         val (loadedSubs, loadedNodes) = repo.loadSubscriptionsAndNodes()
         subscriptions = loadedSubs
         nodes = loadedNodes
+        VectorLogger.info("App", "Volt Vector запущен • подписок: ${loadedSubs.size}, узлов: ${loadedNodes.size}")
 
         isConnected = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
             .getBoolean(VectorVpnService.EXTRA_IS_RUNNING, false)
@@ -209,6 +229,11 @@ class MainActivity : ComponentActivity() {
             nodes.firstOrNull { it.id == settings.selectedNodeId }?.name ?: "Авто-выбор"
         }
 
+        VectorLogger.info(
+            "VPN",
+            "Запуск: режим=${settings.routingMode.label}, узел=$activeNodeName, split=${settings.splitAppMode.label}"
+        )
+
         val intent = Intent(this, VectorVpnService::class.java).apply {
             action = VectorVpnService.ACTION_START
             putExtra(VectorVpnService.EXTRA_MODE, settings.routingMode.key)
@@ -216,6 +241,11 @@ class MainActivity : ComponentActivity() {
             putExtra(VectorVpnService.EXTRA_BYEDPI_ARGS, settings.byeDpiArgs)
             putExtra(VectorVpnService.EXTRA_DNS, settings.dnsServer)
             putExtra(VectorVpnService.EXTRA_MTU, settings.mtu)
+            putExtra(VectorVpnService.EXTRA_SPLIT_MODE, settings.splitAppMode.key)
+            putStringArrayListExtra(
+                VectorVpnService.EXTRA_SPLIT_APPS,
+                ArrayList(settings.selectedAppPackages)
+            )
         }
         startForegroundService(intent)
     }
@@ -256,7 +286,7 @@ private fun VoltVectorApp(
                             painter = painterResource(id = R.drawable.ic_vector_tile),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -284,7 +314,15 @@ private fun VoltVectorApp(
                         selected = selectedTab == index,
                         onClick = { selectedTab = index },
                         icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, maxLines = 1) }
+                        label = {
+                            Text(
+                                text = tab.label,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip
+                            )
+                        }
                     )
                 }
             }
@@ -327,7 +365,12 @@ private fun VoltVectorApp(
                                 isSubLoading = true
                                 subStatus = "Загружаем подписку..."
                                 runCatching {
-                                    SubscriptionParser.fetchFromUrl(url, customName)
+                                    SubscriptionParser.fetchFromUrl(
+                                        url = url,
+                                        customName = customName,
+                                        sendHwid = settings.sendHwid,
+                                        hwid = settings.hwid
+                                    )
                                 }.onSuccess { res ->
                                     onUpdateData(subscriptions + res.subscription, nodes + res.nodes)
                                     subStatus = "Добавлено: ${res.subscription.name} (${res.nodes.size} узлов)"
@@ -342,6 +385,7 @@ private fun VoltVectorApp(
                             val parsed = SubscriptionParser.parseRawContent(raw, subId, name)
                             if (parsed.isEmpty()) {
                                 subStatus = "Не найдено рабочих ссылок vless/vmess/trojan/ss/hy2"
+                                VectorLogger.warn("SubParser", "Ручной импорт: 0 рабочих ссылок")
                             } else {
                                 val newSub = SubscriptionItem(
                                     id = subId,
@@ -350,6 +394,7 @@ private fun VoltVectorApp(
                                 )
                                 onUpdateData(subscriptions + newSub, nodes + parsed)
                                 subStatus = "Импортировано ${parsed.size} узлов"
+                                VectorLogger.info("SubParser", "Импортировано вручную ${parsed.size} узлов")
                             }
                         },
                         onRefreshSubscription = { sub ->
@@ -357,7 +402,12 @@ private fun VoltVectorApp(
                                 isSubLoading = true
                                 subStatus = "Обновляем ${sub.name}..."
                                 runCatching {
-                                    SubscriptionParser.fetchFromUrl(sub.url, sub.name)
+                                    SubscriptionParser.fetchFromUrl(
+                                        url = sub.url,
+                                        customName = sub.name,
+                                        sendHwid = settings.sendHwid,
+                                        hwid = settings.hwid
+                                    )
                                 }.onSuccess { res ->
                                     val updatedSub = res.subscription.copy(
                                         id = sub.id,
@@ -400,17 +450,18 @@ private fun VoltVectorApp(
                                 onUpdateData(subscriptions, updated)
                                 val alive = updated.count { it.pingMs > 0 }
                                 subStatus = "Живых узлов: $alive из ${updated.size}"
+                                VectorLogger.info("Ping", "Проверка завершена: живых $alive из ${updated.size}")
                                 isPinging = false
                             }
                         }
                     )
-                    2 -> PlaceholderScreen(
-                        title = "Раздельное туннелирование и ByeDPI",
-                        subtitle = "Этап 3: выбор приложений, список сайтов (Напрямую / В прокси / В ByeDPI) и автосписки .srs."
+                    2 -> RoutesScreen(
+                        settings = settings,
+                        onUpdateSettings = onUpdateSettings
                     )
-                    3 -> PlaceholderScreen(
-                        title = "Анализ трафика и ошибки",
-                        subtitle = "Этап 4: живой график скорости, список активных соединений и консоль логов sing-box."
+                    3 -> AnalysisScreen(
+                        isConnected = isConnected,
+                        nodes = nodes
                     )
                     4 -> SettingsScreen(
                         settings = settings,
@@ -486,7 +537,7 @@ private fun HomeScreen(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -501,11 +552,11 @@ private fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.weight(0.55f))
+        Spacer(modifier = Modifier.weight(0.5f))
 
         Box(
             modifier = Modifier
-                .size(168.dp)
+                .size(162.dp)
                 .scale(buttonScale)
                 .clip(CircleShape)
                 .background(buttonColor.copy(alpha = 0.22f))
@@ -521,11 +572,11 @@ private fun HomeScreen(
                 imageVector = Icons.Rounded.PowerSettingsNew,
                 contentDescription = "Подключить",
                 tint = iconColor,
-                modifier = Modifier.size(58.dp)
+                modifier = Modifier.size(56.dp)
             )
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         Text(
             text = if (isConnected) "Подключено" else "Отключено",
@@ -538,39 +589,81 @@ private fun HomeScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Spacer(modifier = Modifier.weight(0.45f))
+        Spacer(modifier = Modifier.weight(0.35f))
 
-        ServerArcCarousel(
-            items = arcItems,
-            selectedId = settings.selectedNodeId,
-            hapticsEnabled = settings.hapticsEnabled,
-            onSelect = { item ->
-                onUpdateSettings(settings.copy(selectedNodeId = item.id))
+        // Заголовок блока серверов + кнопка переключения Дуга / Список прямо на главном экране
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Выбор сервера (${arcItems.size})",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium
+            )
+
+            FilledTonalButton(
+                onClick = {
+                    val nextMode = if (settings.serverViewMode == ServerViewMode.ARC) {
+                        ServerViewMode.LIST
+                    } else {
+                        ServerViewMode.ARC
+                    }
+                    onUpdateSettings(settings.copy(serverViewMode = nextMode))
+                },
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Icon(
+                    imageVector = if (settings.serverViewMode == ServerViewMode.ARC) {
+                        Icons.Rounded.ViewList
+                    } else {
+                        Icons.Rounded.TrackChanges
+                    },
+                    contentDescription = "Сменить вид",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (settings.serverViewMode == ServerViewMode.ARC) "Список" else "Дуга",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+
+        AnimatedContent(
+            targetState = settings.serverViewMode,
+            transitionSpec = {
+                (scaleIn(initialScale = 0.94f, animationSpec = spring(0.8f, 360f)) + fadeIn(tween(200))) togetherWith
+                    (scaleOut(targetScale = 0.96f, animationSpec = tween(160)) + fadeOut(tween(150)))
             },
-            modifier = Modifier.padding(bottom = 14.dp)
-        )
-    }
-}
-
-@Composable
-private fun PlaceholderScreen(title: String, subtitle: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+            label = "serverViewToggle",
+            modifier = Modifier.padding(bottom = 12.dp)
+        ) { viewMode ->
+            if (viewMode == ServerViewMode.ARC) {
+                ServerArcCarousel(
+                    items = arcItems,
+                    selectedId = settings.selectedNodeId,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    onSelect = { item ->
+                        onUpdateSettings(settings.copy(selectedNodeId = item.id))
+                    }
+                )
+            } else {
+                ServerListCard(
+                    items = arcItems,
+                    selectedId = settings.selectedNodeId,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    onSelect = { item ->
+                        onUpdateSettings(settings.copy(selectedNodeId = item.id))
+                    }
+                )
+            }
+        }
     }
 }

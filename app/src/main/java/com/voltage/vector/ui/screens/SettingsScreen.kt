@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
@@ -49,11 +49,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.voltage.vector.BuildConfig
 import com.voltage.vector.data.AppSettings
 import com.voltage.vector.data.ThemeMode
+import com.voltage.vector.data.VectorLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +70,7 @@ fun SettingsScreen(
     onUpdateSettings: (AppSettings) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     var showByeDpiDialog by remember { mutableStateOf(false) }
     var showDnsDialog by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf("Текущая версия: ${BuildConfig.VERSION_NAME}") }
@@ -114,7 +118,32 @@ fun SettingsScreen(
         }
 
         item {
-            SettingsGroupCard(title = "Умный автовыбор пула") {
+            SettingsGroupCard(title = "Подписки и автовыбор пула") {
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Fingerprint,
+                    iconTint = Color(0xFF00B4D8),
+                    iconBg = Color(0x2200B4D8),
+                    title = "Передавать HWID (как в Happ)",
+                    subtitle = "Нажми на HWID ниже, чтобы скопировать • ${settings.hwid.take(12)}...",
+                    checked = settings.sendHwid,
+                    onCheckedChange = {
+                        onUpdateSettings(settings.copy(sendHwid = it))
+                        VectorLogger.info("Settings", "Передача HWID: ${if (it) "включена" else "выключена"}")
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp)
+                SettingsClickRow(
+                    icon = Icons.Rounded.Fingerprint,
+                    iconTint = Color(0xFF48CAE4),
+                    iconBg = Color(0x2248CAE4),
+                    title = "Скопировать HWID устройства",
+                    subtitle = settings.hwid,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(settings.hwid))
+                        VectorLogger.info("Settings", "HWID скопирован в буфер обмена")
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp)
                 SettingsClickRow(
                     icon = Icons.Rounded.Speed,
                     iconTint = Color(0xFFE76F51),
@@ -221,12 +250,8 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = { args = "--split 1 --disorder 1 --auto=torst" }) {
-                            Text("Базовый")
-                        }
-                        TextButton(onClick = { args = "--oob 1 --tlsrec 1+s --auto=torst" }) {
-                            Text("TLS-OOB")
-                        }
+                        TextButton(onClick = { args = "--split 1 --disorder 1 --auto=torst" }) { Text("Базовый") }
+                        TextButton(onClick = { args = "--oob 1 --tlsrec 1+s --auto=torst" }) { Text("TLS-OOB") }
                     }
                 }
             },
@@ -234,9 +259,7 @@ fun SettingsScreen(
                 Button(onClick = {
                     onUpdateSettings(settings.copy(byeDpiArgs = args.trim()))
                     showByeDpiDialog = false
-                }) {
-                    Text("Сохранить")
-                }
+                }) { Text("Сохранить") }
             },
             dismissButton = {
                 TextButton(onClick = { showByeDpiDialog = false }) { Text("Отмена") }

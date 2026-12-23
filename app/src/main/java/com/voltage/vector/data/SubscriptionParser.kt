@@ -1,5 +1,6 @@
 package com.voltage.vector.data
 
+import android.os.Build
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,60 +20,73 @@ data class ParsedSubscriptionResult(
 
 object SubscriptionParser {
 
-    suspend fun fetchFromUrl(url: String, customName: String? = null): ParsedSubscriptionResult =
-        withContext(Dispatchers.IO) {
-            val connection = (URL(url.trim()).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12000
-                readTimeout = 15000
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "VoltVector/0.2 (HappCompatible)")
+    suspend fun fetchFromUrl(
+        url: String,
+        customName: String? = null,
+        sendHwid: Boolean = true,
+        hwid: String = ""
+    ): ParsedSubscriptionResult = withContext(Dispatchers.IO) {
+        VectorLogger.info("SubParser", "Запрос подписки: ${url.take(50)}...")
+        val connection = (URL(url.trim()).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 12000
+            readTimeout = 15000
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "Happ/3.0.0 (Android; VoltVector)")
+            setRequestProperty("Accept", "*/*")
+            if (sendHwid && hwid.isNotBlank()) {
+                setRequestProperty("x-hwid", hwid)
+                setRequestProperty("x-device-os", "Android")
+                setRequestProperty("x-ver-os", Build.VERSION.RELEASE ?: "14")
+                setRequestProperty("x-device-model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
             }
-
-            val code = connection.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("Сервер вернул код HTTP $code")
-            }
-
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
-            val userInfo = connection.getHeaderField("subscription-userinfo")
-                ?: connection.getHeaderField("Subscription-Userinfo")
-            val headerTitle = connection.getHeaderField("profile-title")
-                ?: connection.getHeaderField("Profile-Title")
-
-            val resolvedName = customName?.takeIf { it.isNotBlank() }
-                ?: decodeHeaderTitle(headerTitle)
-                ?: runCatching { URL(url).host }.getOrNull()
-                ?: "Подписка"
-
-            val (usedBytes, totalBytes) = parseUserInfo(userInfo)
-            val subId = UUID.randomUUID().toString()
-            val nodes = parseRawContent(body, subId, resolvedName)
-
-            if (nodes.isEmpty()) {
-                throw IllegalStateException("В подписке не найдено поддерживаемых серверов")
-            }
-
-            ParsedSubscriptionResult(
-                subscription = SubscriptionItem(
-                    id = subId,
-                    name = resolvedName,
-                    url = url.trim(),
-                    updatedAt = System.currentTimeMillis(),
-                    enabledInPool = true,
-                    usedBytes = usedBytes,
-                    totalBytes = totalBytes
-                ),
-                nodes = nodes
-            )
         }
+
+        val code = connection.responseCode
+        if (code !in 200..299) {
+            VectorLogger.error("SubParser", "HTTP ошибка $code при загрузке подписки")
+            throw IllegalStateException("Сервер вернул код HTTP $code")
+        }
+
+        val body = connection.inputStream.bufferedReader().use { it.readText() }
+        val userInfo = connection.getHeaderField("subscription-userinfo")
+            ?: connection.getHeaderField("Subscription-Userinfo")
+        val headerTitle = connection.getHeaderField("profile-title")
+            ?: connection.getHeaderField("Profile-Title")
+
+        val resolvedName = customName?.takeIf { it.isNotBlank() }
+            ?: decodeHeaderTitle(headerTitle)
+            ?: runCatching { URL(url).host }.getOrNull()
+            ?: "Подписка"
+
+        val (usedBytes, totalBytes) = parseUserInfo(userInfo)
+        val subId = UUID.randomUUID().toString()
+        val nodes = parseRawContent(body, subId, resolvedName)
+
+        if (nodes.isEmpty()) {
+            VectorLogger.warn("SubParser", "Подписка '$resolvedName' не содержит поддерживаемых узлов")
+            throw IllegalStateException("В подписке не найдено поддерживаемых серверов")
+        }
+
+        VectorLogger.info("SubParser", "Загружено ${nodes.size} узлов из '$resolvedName'")
+
+        ParsedSubscriptionResult(
+            subscription = SubscriptionItem(
+                id = subId,
+                name = resolvedName,
+                url = url.trim(),
+                updatedAt = System.currentTimeMillis(),
+                enabledInPool = true,
+                usedBytes = usedBytes,
+                totalBytes = totalBytes
+            ),
+            nodes = nodes
+        )
+    }
 
     fun parseRawContent(content: String, subId: String, subName: String): List<ServerNode> {
         val trimmed = content.trim()
-        val decodedText = if (
-            !trimmed.contains("://") &&
-            trimmed.length > 16
-        ) {
+        val decodedText = if (!trimmed.contains("://") && trimmed.length > 16) {
             decodeBase64Flexible(trimmed) ?: trimmed
         } else {
             trimmed

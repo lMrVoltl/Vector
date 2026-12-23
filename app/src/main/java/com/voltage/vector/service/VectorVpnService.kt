@@ -25,6 +25,8 @@ class VectorVpnService : VpnService() {
         const val EXTRA_BYEDPI_ARGS = "extra_byedpi_args"
         const val EXTRA_DNS = "extra_dns"
         const val EXTRA_MTU = "extra_mtu"
+        const val EXTRA_SPLIT_MODE = "extra_split_mode"
+        const val EXTRA_SPLIT_APPS = "extra_split_apps"
 
         private const val CHANNEL_ID = "volt_vector_vpn_channel"
         private const val NOTIFICATION_ID = 1001
@@ -43,7 +45,9 @@ class VectorVpnService : VpnService() {
                     ?: "--split 1 --disorder 1 --auto=torst"
                 val dns = intent.getStringExtra(EXTRA_DNS) ?: "1.1.1.1"
                 val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
-                startTunnel(mode, nodeName, byeDpiArgs, dns, mtu)
+                val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "bypass"
+                val splitApps = intent.getStringArrayListExtra(EXTRA_SPLIT_APPS) ?: arrayListOf()
+                startTunnel(mode, nodeName, byeDpiArgs, dns, mtu, splitMode, splitApps)
             }
             ACTION_STOP -> stopTunnel()
         }
@@ -55,7 +59,9 @@ class VectorVpnService : VpnService() {
         nodeName: String,
         byeDpiArgs: String,
         dns: String,
-        mtu: Int
+        mtu: Int,
+        splitMode: String,
+        splitApps: List<String>
     ) {
         if (isRunning) return
         createNotificationChannel()
@@ -81,9 +87,25 @@ class VectorVpnService : VpnService() {
             .addAddress("10.10.0.2", 30)
             .addDnsServer(dns)
 
-        try {
-            builder.addDisallowedApplication(packageName)
-        } catch (_: Exception) {
+        when (splitMode) {
+            "only" -> {
+                if (splitApps.isNotEmpty()) {
+                    splitApps.forEach { pkg ->
+                        runCatching { builder.addAllowedApplication(pkg) }
+                    }
+                } else {
+                    runCatching { builder.addDisallowedApplication(packageName) }
+                }
+            }
+            "bypass" -> {
+                runCatching { builder.addDisallowedApplication(packageName) }
+                splitApps.forEach { pkg ->
+                    runCatching { builder.addDisallowedApplication(pkg) }
+                }
+            }
+            else -> {
+                runCatching { builder.addDisallowedApplication(packageName) }
+            }
         }
 
         tunInterface = builder.establish()
