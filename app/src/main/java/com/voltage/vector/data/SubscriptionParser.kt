@@ -9,7 +9,6 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.util.UUID
@@ -277,7 +276,8 @@ object SubscriptionParser {
                 lower.startsWith("tuic://") -> parseStandardUri(uriText, "TUIC", subId, subName, fallbackIndex)
                 else -> null
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            VectorLogger.warn("SubParser", "Пропущена ссылка #$fallbackIndex: ${e.message ?: "неверный формат"}")
             null
         }
     }
@@ -289,12 +289,41 @@ object SubscriptionParser {
         subName: String,
         fallbackIndex: Int
     ): ServerNode? {
-        val uri = URI(uriText)
-        val host = uri.host ?: return null
-        val port = if (uri.port > 0) uri.port else 443
-        val rawFragment = uri.rawFragment
-        val name = if (!rawFragment.isNullOrBlank()) {
-            runCatching { URLDecoder.decode(rawFragment, "UTF-8") }.getOrDefault(rawFragment)
+        val afterScheme = uriText.substringAfter("://", "")
+        if (afterScheme.isBlank()) return null
+
+        val rawFragment = afterScheme.substringAfter("#", "")
+        val withoutFrag = afterScheme.substringBefore("#")
+        val authority = withoutFrag.substringBefore("?").substringBefore("/")
+        val hostPort = authority.substringAfterLast("@")
+        if (hostPort.isBlank()) return null
+
+        val host: String
+        val port: Int
+        if (hostPort.startsWith("[")) {
+            val closeIdx = hostPort.indexOf(']')
+            if (closeIdx <= 1) return null
+            host = hostPort.substring(1, closeIdx)
+            val rest = hostPort.substring(closeIdx + 1)
+            port = if (rest.startsWith(":")) {
+                rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: 443
+            } else {
+                443
+            }
+        } else {
+            val colonIdx = hostPort.lastIndexOf(':')
+            if (colonIdx > 0) {
+                host = hostPort.substring(0, colonIdx).trim()
+                port = hostPort.substring(colonIdx + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: 443
+            } else {
+                host = hostPort.trim()
+                port = 443
+            }
+        }
+        if (host.isBlank()) return null
+
+        val name = if (rawFragment.isNotBlank()) {
+            runCatching { URLDecoder.decode(rawFragment.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawFragment)
         } else {
             "$protocol #$fallbackIndex ($host)"
         }
@@ -316,11 +345,11 @@ object SubscriptionParser {
         subName: String,
         fallbackIndex: Int
     ): ServerNode? {
-        val encoded = uriText.removePrefix("vmess://").removePrefix("VMESS://").trim()
+        val encoded = uriText.substringAfter("://").substringBefore("#").trim()
         val jsonStr = decodeBase64Flexible(encoded) ?: return null
         val json = JSONObject(jsonStr)
         val host = json.optString("add").takeIf { it.isNotBlank() } ?: return null
-        val port = json.optInt("port", 443)
+        val port = json.optInt("port", 443).takeIf { it in 1..65535 } ?: 443
         val name = json.optString("ps").takeIf { it.isNotBlank() } ?: "VMess #$fallbackIndex ($host)"
         return ServerNode(
             id = UUID.randomUUID().toString(),

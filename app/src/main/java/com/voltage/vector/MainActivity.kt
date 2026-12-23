@@ -103,6 +103,7 @@ import com.voltage.vector.ui.theme.VoltVectorTheme
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 private data class NavTab(val label: String, val icon: ImageVector)
@@ -208,6 +209,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onResume() {
+        super.onResume()
+        isConnected = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
+            .getBoolean(VectorVpnService.EXTRA_IS_RUNNING, false)
+    }
+
     override fun onDestroy() {
         unregisterReceiver(serviceReceiver)
         super.onDestroy()
@@ -242,7 +250,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startVpnService() {
         val enabledSubIds = subscriptions.filter { it.enabledInPool }.map { it.id }.toSet()
-        val activePoolNodes = nodes.filter { it.subscriptionId in enabledSubIds }
+        val activePoolNodes = nodes.filter { it.subscriptionId in enabledSubIds && it.enabledInPool }
 
         val activeNodeName = if (settings.selectedNodeId == "AUTO_BEST") {
             "Авто-выбор (${activePoolNodes.size})"
@@ -250,10 +258,34 @@ class MainActivity : ComponentActivity() {
             activePoolNodes.firstOrNull { it.id == settings.selectedNodeId }?.name ?: "Авто-выбор"
         }
 
-        val singBoxConfig = SingBoxConfigBuilder.buildConfigJson(settings, activePoolNodes)
+        val buildResult = SingBoxConfigBuilder.buildConfig(settings, activePoolNodes)
+        if (buildResult.skippedNodeCount > 0) {
+            VectorLogger.warn(
+                "Config",
+                "Пропущено некорректных/неподдерживаемых узлов: ${buildResult.skippedNodeCount} из ${activePoolNodes.size}"
+            )
+            buildResult.warnings.take(3).forEach { w ->
+                VectorLogger.warn("Config", w)
+            }
+        }
+        if (settings.routingMode != RoutingMode.BYEDPI && buildResult.validNodeCount == 0) {
+            VectorLogger.warn(
+                "Config",
+                "Нет рабочих прокси-узлов — трафик пойдёт напрямую (проверьте подписки)"
+            )
+        }
+
+        val configFile = File(filesDir, "singbox_config.json")
+        runCatching {
+            configFile.writeText(buildResult.json)
+        }.onFailure { err ->
+            VectorLogger.error("Config", "Не удалось записать singbox_config.json: ${err.message}")
+            return
+        }
+
         VectorLogger.info(
             "VPN",
-            "Запуск: режим=${settings.routingMode.label}, узел=$activeNodeName, узлов в пуле=${activePoolNodes.size}"
+            "Запуск: режим=${settings.routingMode.label}, узел=$activeNodeName, валидных узлов=${buildResult.validNodeCount}/${activePoolNodes.size}"
         )
 
         val intent = Intent(this, VectorVpnService::class.java).apply {
@@ -263,12 +295,13 @@ class MainActivity : ComponentActivity() {
             putExtra(VectorVpnService.EXTRA_BYEDPI_ARGS, settings.byeDpiArgs)
             putExtra(VectorVpnService.EXTRA_DNS, settings.dnsServer)
             putExtra(VectorVpnService.EXTRA_MTU, settings.mtu)
+            putExtra(VectorVpnService.EXTRA_ENABLE_IPV6, settings.enableIpv6)
             putExtra(VectorVpnService.EXTRA_SPLIT_MODE, settings.splitAppMode.key)
             putStringArrayListExtra(
                 VectorVpnService.EXTRA_SPLIT_APPS,
                 ArrayList(settings.selectedAppPackages)
             )
-            putExtra(VectorVpnService.EXTRA_SINGBOX_CONFIG, singBoxConfig)
+            putExtra(VectorVpnService.EXTRA_SINGBOX_CONFIG_PATH, configFile.absolutePath)
         }
         startForegroundService(intent)
     }
@@ -506,7 +539,7 @@ private fun HomeScreen(
     onToggleConnection: () -> Unit
 ) {
     val enabledSubIds = subscriptions.filter { it.enabledInPool }.map { it.id }.toSet()
-    val activePoolNodes = nodes.filter { it.subscriptionId in enabledSubIds }
+    val activePoolNodes = nodes.filter { it.subscriptionId in enabledSubIds && it.enabledInPool }
     val bestPing = activePoolNodes.mapNotNull { it.pingMs.takeIf { p -> p > 0 } }.minOrNull() ?: -1
 
     val arcItems = remember(activePoolNodes, bestPing) {

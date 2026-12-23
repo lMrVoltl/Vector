@@ -44,9 +44,10 @@ class VectorTileService : TileService() {
                     startActivityAndCollapse(openApp)
                 }
             } else {
+                val mode = com.voltage.vector.data.VectorRepository(this).loadSettings().routingMode.key
                 val startIntent = Intent(this, VectorVpnService::class.java).apply {
                     action = VectorVpnService.ACTION_START
-                    putExtra(VectorVpnService.EXTRA_MODE, "auto")
+                    putExtra(VectorVpnService.EXTRA_MODE, mode)
                 }
                 startForegroundService(startIntent)
                 setTileUi(true)
