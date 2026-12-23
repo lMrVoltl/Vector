@@ -196,7 +196,7 @@ class VectorVpnService : VpnService() {
             thread(isDaemon = true) {
                 runCatching {
                     proc.inputStream.bufferedReader().forEachLine { line ->
-                        val trimmed = line.trim()
+                        val trimmed = line.replace(Regex("\\u001B\\[[0-9;]*m"), "").trim()
                         if (trimmed.isNotEmpty()) {
                             val level = when {
                                 trimmed.contains("ERROR", true) || trimmed.contains("FATAL", true) -> "ERROR"

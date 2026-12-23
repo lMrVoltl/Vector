@@ -42,15 +42,73 @@ jobs:
           NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)}}"
           git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-socks5-tunnel
           cd /tmp/hev-socks5-tunnel
-          sed -i 's|klass = (\*env)->FindClass.*|klass = (*env)->FindClass (env, "com/voltage/vector/service/TProxyService");|g' src/hev-jni.c
+          python3 - << 'PYEOF'
+          import re
+          with open("src/hev-jni.c", "r") as f:
+              code = f.read()
+
+          m_start = re.search(r'"TProxyStartService"\s*,\s*"[^"]+"\s*,\s*\(void\s*\*\)\s*(\w+)', code)
+          m_stop  = re.search(r'"TProxyStopService"\s*,\s*"[^"]+"\s*,\s*\(void\s*\*\)\s*(\w+)', code)
+          m_stats = re.search(r'"TProxyGetStats"\s*,\s*"[^"]+"\s*,\s*\(void\s*\*\)\s*(\w+)', code)
+
+          fn_start = m_start.group(1) if m_start else "native_start_service"
+          fn_stop  = m_stop.group(1) if m_stop else "native_stop_service"
+          fn_stats = m_stats.group(1) if m_stats else "native_get_stats"
+
+          code = re.sub(
+              r'JNIEXPORT\s+jint\s+JNI_OnLoad\s*\([^)]*\)\s*\{.*?\n\}',
+              'JNIEXPORT jint JNI_OnLoad (JavaVM *vm, void *reserved) { return JNI_VERSION_1_6; }',
+              code,
+              flags=re.S
+          )
+
+          exports = f"""
+          JNIEXPORT void JNICALL
+          Java_com_voltage_vector_service_TProxyService_TProxyStartService (JNIEnv *env, jclass clazz, jstring config_path, jint fd) {{
+              {fn_start} (env, clazz, config_path, fd);
+          }}
+
+          JNIEXPORT void JNICALL
+          Java_com_voltage_vector_service_TProxyService_TProxyStopService (JNIEnv *env, jclass clazz) {{
+              {fn_stop} (env, clazz);
+          }}
+
+          JNIEXPORT jlongArray JNICALL
+          Java_com_voltage_vector_service_TProxyService_TProxyGetStats (JNIEnv *env, jclass clazz) {{
+              return {fn_stats} (env, clazz);
+          }}
+          """
+          with open("src/hev-jni.c", "w") as f:
+              f.write(code + exports)
+          print(f"Patched hev-jni.c: {fn_start}, {fn_stop}, {fn_stats}")
+          PYEOF
           "$NDK_DIR/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk APP_ABI=arm64-v8a APP_PLATFORM=android-26
-          strings libs/arm64-v8a/libhev-socks5-tunnel.so | grep "com/voltage/vector/service/TProxyService"
+          nm -D libs/arm64-v8a/libhev-socks5-tunnel.so | grep "Java_com_voltage_vector_service_TProxyService_TProxyStartService"
           cp libs/arm64-v8a/libhev-socks5-tunnel.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so"
 
       - name: Compile sing-box core (libsingbox.so)
         run: |
           git clone --depth 1 --branch v1.10.7 https://github.com/SagerNet/sing-box.git /tmp/sing-box
           cd /tmp/sing-box
+          python3 - << 'PYEOF'
+          with open("route/router.go", "r") as f:
+              code = f.read()
+
+          replacements = [
+              ("return r.networkMonitor.Start()", 'if err := r.networkMonitor.Start(); err != nil { r.logger.Warn("network monitor skipped: ", err) }; return nil'),
+              ("return r.interfaceMonitor.Start()", 'if err := r.interfaceMonitor.Start(); err != nil { r.logger.Warn("interface monitor skipped: ", err) }; return nil'),
+              ("err := r.networkMonitor.Start()", 'err := r.networkMonitor.Start(); if err != nil { r.logger.Warn("network monitor skipped: ", err); err = nil }'),
+              ("err = r.networkMonitor.Start()", 'err = r.networkMonitor.Start(); if err != nil { r.logger.Warn("network monitor skipped: ", err); err = nil }'),
+              ("err := r.interfaceMonitor.Start()", 'err := r.interfaceMonitor.Start(); if err != nil { r.logger.Warn("interface monitor skipped: ", err); err = nil }'),
+              ("err = r.interfaceMonitor.Start()", 'err = r.interfaceMonitor.Start(); if err != nil { r.logger.Warn("interface monitor skipped: ", err); err = nil }'),
+          ]
+          for old, new in replacements:
+              code = code.replace(old, new)
+
+          with open("route/router.go", "w") as f:
+              f.write(code)
+          print("Patched route/router.go successfully")
+          PYEOF
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
             -v -trimpath \
             -tags "with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api" \
