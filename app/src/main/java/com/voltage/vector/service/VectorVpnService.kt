@@ -12,6 +12,9 @@ import android.os.ParcelFileDescriptor
 import com.voltage.vector.MainActivity
 import com.voltage.vector.R
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class VectorVpnService : VpnService() {
@@ -88,12 +91,10 @@ class VectorVpnService : VpnService() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        // 1. Запускаем ByeDPI при необходимости
         if (mode == "byedpi" || mode == "hybrid") {
             startByeDpi(byeDpiArgs)
         }
 
-        // 2. Запускаем sing-box (если не чистый ByeDPI)
         val socksPort = if (mode == "byedpi") {
             1080
         } else {
@@ -106,7 +107,8 @@ class VectorVpnService : VpnService() {
             10808
         }
 
-        // 3. Создаём системный TUN-интерфейс с маршрутом 0.0.0.0/0
+        waitForLocalPort(socksPort)
+
         val builder = Builder()
             .setSession("Volt Vector")
             .setMtu(mtu)
@@ -143,7 +145,6 @@ class VectorVpnService : VpnService() {
         }
         tunInterface = pfd
 
-        // 4. Подключаем hev-socks5-tunnel (TUN -> локальный SOCKS5)
         try {
             val tproxyConf = File(filesDir, "tproxy.conf")
             tproxyConf.writeText(
@@ -168,6 +169,29 @@ class VectorVpnService : VpnService() {
         }
     }
 
+    private fun waitForLocalPort(port: Int) {
+        val deadline = System.currentTimeMillis() + 1500L
+        while (System.currentTimeMillis() < deadline) {
+            val ready = runCatching {
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }
+                true
+            }.getOrDefault(false)
+            if (ready) return
+            runCatching { Thread.sleep(80) }
+        }
+    }
+
+    private fun killProcessCleanly(proc: Process?) {
+        if (proc == null) return
+        runCatching {
+            proc.destroy()
+            if (!proc.waitFor(300, TimeUnit.MILLISECONDS)) {
+                proc.destroyForcibly()
+                proc.waitFor(200, TimeUnit.MILLISECONDS)
+            }
+        }
+    }
+
     private fun startSingBox(configJson: String?): Boolean {
         val binary = File(applicationInfo.nativeLibraryDir, "libsingbox.so")
         if (!binary.exists()) {
@@ -184,7 +208,7 @@ class VectorVpnService : VpnService() {
         }
 
         return try {
-            singBoxProcess?.destroy()
+            killProcessCleanly(singBoxProcess)
             val proc = ProcessBuilder(
                 binary.absolutePath,
                 "run",
@@ -196,7 +220,7 @@ class VectorVpnService : VpnService() {
             thread(isDaemon = true) {
                 runCatching {
                     proc.inputStream.bufferedReader().forEachLine { line ->
-                        val trimmed = line.replace(Regex("\\u001B\\[[0-9;]*m"), "").trim()
+                        val trimmed = line.replace(Regex("\u001B\\[[0-9;]*m"), "").trim()
                         if (trimmed.isNotEmpty()) {
                             val level = when {
                                 trimmed.contains("ERROR", true) || trimmed.contains("FATAL", true) -> "ERROR"
@@ -223,7 +247,7 @@ class VectorVpnService : VpnService() {
             return
         }
         try {
-            byeDpiProcess?.destroy()
+            killProcessCleanly(byeDpiProcess)
             val extraArgs = rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
             val cmd = mutableListOf(
                 binary.absolutePath,
@@ -241,9 +265,9 @@ class VectorVpnService : VpnService() {
     private fun stopTunnelInternal(stopService: Boolean) {
         isRunning = false
         runCatching { TProxyService.TProxyStopService() }
-        runCatching { singBoxProcess?.destroy() }
+        killProcessCleanly(singBoxProcess)
         singBoxProcess = null
-        runCatching { byeDpiProcess?.destroy() }
+        killProcessCleanly(byeDpiProcess)
         byeDpiProcess = null
         runCatching { tunInterface?.close() }
         tunInterface = null

@@ -78,12 +78,14 @@ object SingBoxConfigBuilder {
             else -> "direct"
         }
 
-        val dnsServer = settings.dnsServer.ifBlank { "1.1.1.1" }
+        val dnsRaw = settings.dnsServer.ifBlank { "1.1.1.1" }
+        val remoteDnsAddress = if (dnsRaw.contains("://")) dnsRaw else "tcp://$dnsRaw"
+
         val dnsObj = JSONObject().apply {
             put("servers", JSONArray().apply {
                 put(JSONObject().apply {
                     put("tag", "dns_remote")
-                    put("address", dnsServer)
+                    put("address", remoteDnsAddress)
                     put("detour", finalOutbound)
                 })
                 put(JSONObject().apply {
@@ -91,6 +93,19 @@ object SingBoxConfigBuilder {
                     put("address", "77.88.8.8")
                     put("detour", "direct")
                 })
+            })
+            put("rules", JSONArray().apply {
+                // Разрываем DNS-петлю: домены самих VPN-серверов резолвим напрямую
+                put(JSONObject().apply {
+                    put("outbound", "any")
+                    put("server", "dns_direct")
+                })
+                if ("ru_direct" in settings.autoRuleSets) {
+                    put(JSONObject().apply {
+                        put("domain_suffix", JSONArray(listOf(".ru", ".xn--p1ai", ".su")))
+                        put("server", "dns_direct")
+                    })
+                }
             })
             put("final", "dns_remote")
             put("strategy", if (settings.enableIpv6) "prefer_ipv4" else "ipv4_only")
@@ -144,7 +159,6 @@ object SingBoxConfigBuilder {
                 })
             }
 
-            // Пользовательские правила доменов
             val grouped = settings.domainRules.groupBy { it.action }
             grouped.forEach { (action, list) ->
                 val targetOut = when (action) {
@@ -283,8 +297,10 @@ object SingBoxConfigBuilder {
             put("server", host)
             put("server_port", port)
             put("uuid", uuid)
-            val flow = q["flow"].orEmpty()
-            if (flow.isNotBlank()) put("flow", flow)
+            put("packet_encoding", "xudp")
+            val rawFlow = q["flow"].orEmpty()
+            val cleanFlow = if (rawFlow.startsWith("xtls-rprx-vision")) "xtls-rprx-vision" else rawFlow
+            if (cleanFlow.isNotBlank()) put("flow", cleanFlow)
             if (tls != null) put("tls", tls)
             if (transport != null) put("transport", transport)
         }
