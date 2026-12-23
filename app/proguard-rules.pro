@@ -1,1 +1,2 @@
-# ProGuard rules for Volt Vector
+-keep class com.voltage.vector.data.** { *; }
+-keep class com.voltage.vector.service.** { *; }

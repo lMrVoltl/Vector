@@ -4,6 +4,7 @@ import android.os.Build
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -20,19 +21,94 @@ data class ParsedSubscriptionResult(
 
 object SubscriptionParser {
 
+    private data class FetchResponse(
+        val code: Int,
+        val body: String,
+        val userInfo: String?,
+        val headerTitle: String?
+    )
+
     suspend fun fetchFromUrl(
         url: String,
         customName: String? = null,
         sendHwid: Boolean = true,
         hwid: String = ""
     ): ParsedSubscriptionResult = withContext(Dispatchers.IO) {
-        VectorLogger.info("SubParser", "Запрос подписки: ${url.take(50)}...")
-        val connection = (URL(url.trim()).openConnection() as HttpURLConnection).apply {
+        val cleanUrl = url.trim()
+        val userAgents = listOf(
+            "v2rayNG/1.9.16",
+            "HiddifyNext/2.0.5 (android)",
+            "Happ/2.4.0 (Android)"
+        )
+
+        var lastResponse: FetchResponse? = null
+        var lastError: Exception? = null
+
+        for (ua in userAgents) {
+            try {
+                VectorLogger.info("SubParser", "Запрос ($ua)...")
+                val res = performHttpGet(cleanUrl, ua, sendHwid, hwid)
+                lastResponse = res
+                if (res.code !in 200..299) {
+                    VectorLogger.warn("SubParser", "Код HTTP ${res.code} для $ua")
+                    continue
+                }
+
+                val resolvedName = customName?.takeIf { it.isNotBlank() }
+                    ?: decodeHeaderTitle(res.headerTitle)
+                    ?: runCatching { URL(cleanUrl).host }.getOrNull()
+                    ?: "Подписка"
+
+                val subId = UUID.randomUUID().toString()
+                val nodes = parseRawContent(res.body, subId, resolvedName)
+
+                if (nodes.isNotEmpty()) {
+                    val (usedBytes, totalBytes) = parseUserInfo(res.userInfo)
+                    VectorLogger.info("SubParser", "Успешно ($ua): ${nodes.size} узлов для '$resolvedName'")
+                    return@withContext ParsedSubscriptionResult(
+                        subscription = SubscriptionItem(
+                            id = subId,
+                            name = resolvedName,
+                            url = cleanUrl,
+                            updatedAt = System.currentTimeMillis(),
+                            enabledInPool = true,
+                            usedBytes = usedBytes,
+                            totalBytes = totalBytes
+                        ),
+                        nodes = nodes
+                    )
+                } else {
+                    val preview = res.body.trim().take(120).replace("\n", " ")
+                    VectorLogger.warn("SubParser", "0 узлов ($ua). Ответ: $preview")
+                }
+            } catch (e: Exception) {
+                lastError = e
+                VectorLogger.warn("SubParser", "Сбой ($ua): ${e.localizedMessage}")
+            }
+        }
+
+        val bodyPreview = lastResponse?.body?.trim().orEmpty()
+        if (bodyPreview.startsWith("happ://crypt", ignoreCase = true)) {
+            throw IllegalStateException("Сервер отдал закрытый формат happ://crypt. Выключи шифрование ссылки или используй обычную ссылку подписки.")
+        }
+        if (lastError != null && lastResponse == null) {
+            throw lastError
+        }
+        throw IllegalStateException("В подписке не найдено поддерживаемых серверов (см. вкладку Анализ → Журнал)")
+    }
+
+    private fun performHttpGet(
+        url: String,
+        userAgent: String,
+        sendHwid: Boolean,
+        hwid: String
+    ): FetchResponse {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 12000
             readTimeout = 15000
             requestMethod = "GET"
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Happ/3.0.0 (Android; VoltVector)")
+            setRequestProperty("User-Agent", userAgent)
             setRequestProperty("Accept", "*/*")
             if (sendHwid && hwid.isNotBlank()) {
                 setRequestProperty("x-hwid", hwid)
@@ -41,66 +117,146 @@ object SubscriptionParser {
                 setRequestProperty("x-device-model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
             }
         }
-
         val code = connection.responseCode
-        if (code !in 200..299) {
-            VectorLogger.error("SubParser", "HTTP ошибка $code при загрузке подписки")
-            throw IllegalStateException("Сервер вернул код HTTP $code")
-        }
-
-        val body = connection.inputStream.bufferedReader().use { it.readText() }
-        val userInfo = connection.getHeaderField("subscription-userinfo")
-            ?: connection.getHeaderField("Subscription-Userinfo")
-        val headerTitle = connection.getHeaderField("profile-title")
-            ?: connection.getHeaderField("Profile-Title")
-
-        val resolvedName = customName?.takeIf { it.isNotBlank() }
-            ?: decodeHeaderTitle(headerTitle)
-            ?: runCatching { URL(url).host }.getOrNull()
-            ?: "Подписка"
-
-        val (usedBytes, totalBytes) = parseUserInfo(userInfo)
-        val subId = UUID.randomUUID().toString()
-        val nodes = parseRawContent(body, subId, resolvedName)
-
-        if (nodes.isEmpty()) {
-            VectorLogger.warn("SubParser", "Подписка '$resolvedName' не содержит поддерживаемых узлов")
-            throw IllegalStateException("В подписке не найдено поддерживаемых серверов")
-        }
-
-        VectorLogger.info("SubParser", "Загружено ${nodes.size} узлов из '$resolvedName'")
-
-        ParsedSubscriptionResult(
-            subscription = SubscriptionItem(
-                id = subId,
-                name = resolvedName,
-                url = url.trim(),
-                updatedAt = System.currentTimeMillis(),
-                enabledInPool = true,
-                usedBytes = usedBytes,
-                totalBytes = totalBytes
-            ),
-            nodes = nodes
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        return FetchResponse(
+            code = code,
+            body = body,
+            userInfo = connection.getHeaderField("subscription-userinfo")
+                ?: connection.getHeaderField("Subscription-Userinfo"),
+            headerTitle = connection.getHeaderField("profile-title")
+                ?: connection.getHeaderField("Profile-Title")
         )
     }
 
     fun parseRawContent(content: String, subId: String, subName: String): List<ServerNode> {
         val trimmed = content.trim()
-        val decodedText = if (!trimmed.contains("://") && trimmed.length > 16) {
-            decodeBase64Flexible(trimmed) ?: trimmed
-        } else {
-            trimmed
+        if (trimmed.isEmpty()) return emptyList()
+
+        // 1. Попытка разобрать как sing-box / Xray JSON
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            val jsonNodes = parseJsonConfig(trimmed, subId, subName)
+            if (jsonNodes.isNotEmpty()) return jsonNodes
         }
 
-        val lines = decodedText
-            .lineSequence()
+        // 2. Попытка разобрать как Clash YAML (proxies:)
+        if (trimmed.contains("proxies:") && trimmed.contains("server:")) {
+            val yamlNodes = parseClashYaml(trimmed, subId, subName)
+            if (yamlNodes.isNotEmpty()) return yamlNodes
+        }
+
+        // 3. Обычные ссылки или Base64 (учитываем возможные #комментарии перед Base64)
+        val nonCommentLines = trimmed.lineSequence()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && it.contains("://") }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
             .toList()
 
-        return lines.mapIndexedNotNull { index, line ->
-            parseSingleUri(line, subId, subName, index + 1)
+        val directLinks = nonCommentLines.mapIndexedNotNull { idx, line ->
+            if (isSupportedScheme(line)) parseSingleUri(line, subId, subName, idx + 1) else null
         }
+        if (directLinks.isNotEmpty()) return directLinks
+
+        // 4. Декодируем Base64 из тела (склеиваем некомментированные строки)
+        val base64Candidate = nonCommentLines.joinToString("")
+        val decoded = decodeBase64Flexible(base64Candidate) ?: return emptyList()
+
+        if (decoded.trim().startsWith("{") || decoded.trim().startsWith("[")) {
+            val jsonNodes = parseJsonConfig(decoded.trim(), subId, subName)
+            if (jsonNodes.isNotEmpty()) return jsonNodes
+        }
+
+        return decoded.lineSequence()
+            .map { it.trim() }
+            .filter { isSupportedScheme(it) }
+            .mapIndexedNotNull { idx, line -> parseSingleUri(line, subId, subName, idx + 1) }
+            .toList()
+    }
+
+    private fun isSupportedScheme(line: String): Boolean {
+        val l = line.lowercase()
+        return l.startsWith("vless://") ||
+            l.startsWith("vmess://") ||
+            l.startsWith("trojan://") ||
+            l.startsWith("ss://") ||
+            l.startsWith("hy2://") ||
+            l.startsWith("hysteria2://") ||
+            l.startsWith("tuic://")
+    }
+
+    private fun parseJsonConfig(jsonText: String, subId: String, subName: String): List<ServerNode> {
+        val result = mutableListOf<ServerNode>()
+        try {
+            val outbounds: JSONArray? = if (jsonText.startsWith("[")) {
+                JSONArray(jsonText)
+            } else {
+                JSONObject(jsonText).optJSONArray("outbounds")
+            }
+            if (outbounds == null) return emptyList()
+
+            val supportedTypes = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic")
+            for (i in 0 until outbounds.length()) {
+                val obj = outbounds.optJSONObject(i) ?: continue
+                val type = (obj.optString("type").ifBlank { obj.optString("protocol") }).lowercase()
+                if (type !in supportedTypes) continue
+
+                val tag = obj.optString("tag").ifBlank { "${type.uppercase()} #${i + 1}" }
+                val server = obj.optString("server").ifBlank {
+                    obj.optJSONObject("settings")
+                        ?.optJSONArray("vnext")?.optJSONObject(0)?.optString("address").orEmpty()
+                }
+                val port = obj.optInt("server_port", 0).takeIf { it > 0 }
+                    ?: obj.optJSONObject("settings")
+                        ?.optJSONArray("vnext")?.optJSONObject(0)?.optInt("port", 443)
+                    ?: 443
+
+                if (server.isNotBlank()) {
+                    result.add(
+                        ServerNode(
+                            id = UUID.randomUUID().toString(),
+                            name = tag,
+                            protocol = type.uppercase(),
+                            host = server,
+                            port = port,
+                            rawUri = obj.toString(),
+                            subscriptionId = subId,
+                            subscriptionName = subName
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return result
+    }
+
+    private fun parseClashYaml(yaml: String, subId: String, subName: String): List<ServerNode> {
+        val result = mutableListOf<ServerNode>()
+        val nameRegex = Regex("""name:\s*["']?([^,"'\n}]+)["']?""")
+        val typeRegex = Regex("""type:\s*["']?([^,"'\n}]+)["']?""")
+        val serverRegex = Regex("""server:\s*["']?([^,"'\n}]+)["']?""")
+        val portRegex = Regex("""port:\s*(\d+)""")
+
+        val blocks = yaml.substringAfter("proxies:").split(Regex("""(?m)^\s*-\s+"""))
+        blocks.drop(1).forEachIndexed { idx, block ->
+            val server = serverRegex.find(block)?.groupValues?.get(1)?.trim() ?: return@forEachIndexed
+            val port = portRegex.find(block)?.groupValues?.get(1)?.toIntOrNull() ?: 443
+            val type = typeRegex.find(block)?.groupValues?.get(1)?.trim()?.uppercase() ?: "PROXY"
+            val name = nameRegex.find(block)?.groupValues?.get(1)?.trim() ?: "$type #${idx + 1}"
+            result.add(
+                ServerNode(
+                    id = UUID.randomUUID().toString(),
+                    name = name,
+                    protocol = type,
+                    host = server,
+                    port = port,
+                    rawUri = block.trim(),
+                    subscriptionId = subId,
+                    subscriptionName = subName
+                )
+            )
+        }
+        return result
     }
 
     private fun parseSingleUri(
@@ -250,7 +406,12 @@ object SubscriptionParser {
     }
 
     private fun decodeBase64Flexible(input: String): String? {
-        val cleaned = input.replace("\n", "").replace("\r", "").trim()
+        val cleaned = input.replace(Regex("\\s+"), "")
+        val padded = when (cleaned.length % 4) {
+            2 -> "$cleaned=="
+            3 -> "$cleaned="
+            else -> cleaned
+        }
         val flagsList = listOf(
             Base64.DEFAULT,
             Base64.URL_SAFE or Base64.NO_WRAP,
@@ -258,7 +419,7 @@ object SubscriptionParser {
         )
         for (flags in flagsList) {
             val decoded = runCatching {
-                String(Base64.decode(cleaned, flags), Charsets.UTF_8)
+                String(Base64.decode(padded, flags), Charsets.UTF_8)
             }.getOrNull()
             if (!decoded.isNullOrBlank()) return decoded
         }
