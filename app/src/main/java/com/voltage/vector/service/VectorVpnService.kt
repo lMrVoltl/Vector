@@ -151,6 +151,7 @@ class VectorVpnService : VpnService() {
                 """
                 tunnel:
                   mtu: $mtu
+                  ipv4: 10.10.0.2
                 socks5:
                   port: $socksPort
                   address: 127.0.0.1
