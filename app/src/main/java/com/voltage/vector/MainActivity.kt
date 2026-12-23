@@ -13,12 +13,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,15 +37,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AltRoute
 import androidx.compose.material.icons.rounded.Analytics
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -60,30 +56,47 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.voltage.vector.data.AppSettings
+import com.voltage.vector.data.RoutingMode
+import com.voltage.vector.data.ServerNode
+import com.voltage.vector.data.SubscriptionItem
+import com.voltage.vector.data.SubscriptionParser
+import com.voltage.vector.data.ThemeMode
+import com.voltage.vector.data.VectorRepository
 import com.voltage.vector.service.VectorVpnService
+import com.voltage.vector.ui.components.ArcServerItem
+import com.voltage.vector.ui.components.ServerArcCarousel
+import com.voltage.vector.ui.components.bounceClick
+import com.voltage.vector.ui.components.hyperOsTabTransition
+import com.voltage.vector.ui.screens.SettingsScreen
+import com.voltage.vector.ui.screens.SubscriptionsScreen
 import com.voltage.vector.ui.theme.VoltVectorTheme
-
-enum class RoutingMode(val key: String, val label: String) {
-    AUTO("auto", "Авто-пул"),
-    HYBRID("hybrid", "Гибрид"),
-    BYEDPI("byedpi", "ByeDPI")
-}
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import java.util.UUID
 
 private data class NavTab(val label: String, val icon: ImageVector)
 
 class MainActivity : ComponentActivity() {
 
+    private lateinit var repo: VectorRepository
+
     private var isConnected by mutableStateOf(false)
-    private var selectedMode by mutableStateOf(RoutingMode.AUTO)
+    private var settings by mutableStateOf(AppSettings())
+    private var subscriptions by mutableStateOf<List<SubscriptionItem>>(emptyList())
+    private var nodes by mutableStateOf<List<ServerNode>>(emptyList())
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -110,23 +123,47 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
 
+        repo = VectorRepository(this)
+        settings = repo.loadSettings()
+        val (loadedSubs, loadedNodes) = repo.loadSubscriptionsAndNodes()
+        subscriptions = loadedSubs
+        nodes = loadedNodes
+
         isConnected = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
             .getBoolean(VectorVpnService.EXTRA_IS_RUNNING, false)
 
-        val filter = IntentFilter(VectorVpnService.ACTION_STATE_CHANGED)
         ContextCompat.registerReceiver(
             this,
             stateReceiver,
-            filter,
+            IntentFilter(VectorVpnService.ACTION_STATE_CHANGED),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
         setContent {
-            VoltVectorTheme {
+            val darkTheme = when (settings.themeMode) {
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+            }
+
+            VoltVectorTheme(
+                darkTheme = darkTheme,
+                dynamicColor = settings.dynamicColor
+            ) {
                 VoltVectorApp(
                     isConnected = isConnected,
-                    selectedMode = selectedMode,
-                    onModeSelected = { selectedMode = it },
+                    settings = settings,
+                    subscriptions = subscriptions,
+                    nodes = nodes,
+                    onUpdateSettings = { updated ->
+                        settings = updated
+                        repo.saveSettings(updated)
+                    },
+                    onUpdateData = { newSubs, newNodes ->
+                        subscriptions = newSubs
+                        nodes = newNodes
+                        repo.saveSubscriptionsAndNodes(newSubs, newNodes)
+                    },
                     onToggleConnection = { toggleConnection() }
                 )
             }
@@ -152,10 +189,9 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleConnection() {
         if (isConnected) {
-            val stopIntent = Intent(this, VectorVpnService::class.java).apply {
+            startService(Intent(this, VectorVpnService::class.java).apply {
                 action = VectorVpnService.ACTION_STOP
-            }
-            startService(stopIntent)
+            })
         } else {
             val prepareIntent = VpnService.prepare(this)
             if (prepareIntent != null) {
@@ -167,9 +203,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startVpnService() {
+        val activeNodeName = if (settings.selectedNodeId == "AUTO_BEST") {
+            "Авто-выбор"
+        } else {
+            nodes.firstOrNull { it.id == settings.selectedNodeId }?.name ?: "Авто-выбор"
+        }
+
         val intent = Intent(this, VectorVpnService::class.java).apply {
             action = VectorVpnService.ACTION_START
-            putExtra(VectorVpnService.EXTRA_MODE, selectedMode.key)
+            putExtra(VectorVpnService.EXTRA_MODE, settings.routingMode.key)
+            putExtra(VectorVpnService.EXTRA_NODE_NAME, activeNodeName)
+            putExtra(VectorVpnService.EXTRA_BYEDPI_ARGS, settings.byeDpiArgs)
+            putExtra(VectorVpnService.EXTRA_DNS, settings.dnsServer)
+            putExtra(VectorVpnService.EXTRA_MTU, settings.mtu)
         }
         startForegroundService(intent)
     }
@@ -179,11 +225,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun VoltVectorApp(
     isConnected: Boolean,
-    selectedMode: RoutingMode,
-    onModeSelected: (RoutingMode) -> Unit,
+    settings: AppSettings,
+    subscriptions: List<SubscriptionItem>,
+    nodes: List<ServerNode>,
+    onUpdateSettings: (AppSettings) -> Unit,
+    onUpdateData: (List<SubscriptionItem>, List<ServerNode>) -> Unit,
     onToggleConnection: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var isSubLoading by remember { mutableStateOf(false) }
+    var isPinging by remember { mutableStateOf(false) }
+    var subStatus by remember { mutableStateOf<String?>(null) }
+
     val tabs = listOf(
         NavTab("Главная", Icons.Rounded.Home),
         NavTab("Подписки", Icons.Rounded.Dns),
@@ -198,11 +253,12 @@ private fun VoltVectorApp(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Rounded.Bolt,
+                            painter = painterResource(id = R.drawable.ic_vector_tile),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Volt Vector",
                             fontWeight = FontWeight.Bold
@@ -213,7 +269,10 @@ private fun VoltVectorApp(
         },
         floatingActionButton = {
             if (selectedTab == 1) {
-                FloatingActionButton(onClick = { /* Этап 2: импорт подписки */ }) {
+                FloatingActionButton(
+                    onClick = { showAddDialog = true },
+                    shape = RoundedCornerShape(18.dp)
+                ) {
                     Icon(Icons.Rounded.Add, contentDescription = "Добавить подписку")
                 }
             }
@@ -237,29 +296,127 @@ private fun VoltVectorApp(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-            when (selectedTab) {
-                0 -> HomeScreen(
-                    isConnected = isConnected,
-                    selectedMode = selectedMode,
-                    onModeSelected = onModeSelected,
-                    onToggleConnection = onToggleConnection
-                )
-                1 -> SectionPlaceholder(
-                    title = "Объединённые подписки",
-                    subtitle = "Этап 2: импорт ссылок (VLESS, VMess, Trojan, SS, Hysteria2), QR-код, автообновление и пул автовыбора."
-                )
-                2 -> SectionPlaceholder(
-                    title = "Маршрутизация и ByeDPI",
-                    subtitle = "Этап 3: раздельное туннелирование по приложениям и доменам, автосписки .srs и стратегии ByeDPI."
-                )
-                3 -> SectionPlaceholder(
-                    title = "Анализ трафика и логи",
-                    subtitle = "Этап 4: скорость в реальном времени, пинг узлов, активные соединения и консоль ошибок."
-                )
-                4 -> SectionPlaceholder(
-                    title = "Настройки Volt Vector",
-                    subtitle = "Этап 4: параметры ядра sing-box, TUN/MTU/DNS, автовыбор и обновления через GitHub Releases."
-                )
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    val dir = if (targetState >= initialState) 1 else -1
+                    hyperOsTabTransition(dir)
+                },
+                label = "mainTabTransition"
+            ) { tab ->
+                when (tab) {
+                    0 -> HomeScreen(
+                        isConnected = isConnected,
+                        settings = settings,
+                        subscriptions = subscriptions,
+                        nodes = nodes,
+                        onUpdateSettings = onUpdateSettings,
+                        onToggleConnection = onToggleConnection
+                    )
+                    1 -> SubscriptionsScreen(
+                        subscriptions = subscriptions,
+                        nodes = nodes,
+                        isLoading = isSubLoading,
+                        isPinging = isPinging,
+                        statusMessage = subStatus,
+                        showAddDialog = showAddDialog,
+                        onDismissAddDialog = { showAddDialog = false },
+                        onOpenAddDialog = { showAddDialog = true },
+                        onAddSubscriptionUrl = { url, customName ->
+                            scope.launch {
+                                isSubLoading = true
+                                subStatus = "Загружаем подписку..."
+                                runCatching {
+                                    SubscriptionParser.fetchFromUrl(url, customName)
+                                }.onSuccess { res ->
+                                    onUpdateData(subscriptions + res.subscription, nodes + res.nodes)
+                                    subStatus = "Добавлено: ${res.subscription.name} (${res.nodes.size} узлов)"
+                                }.onFailure { err ->
+                                    subStatus = "Ошибка: ${err.localizedMessage ?: "не удалось загрузить"}"
+                                }
+                                isSubLoading = false
+                            }
+                        },
+                        onAddRawLinks = { raw, name ->
+                            val subId = UUID.randomUUID().toString()
+                            val parsed = SubscriptionParser.parseRawContent(raw, subId, name)
+                            if (parsed.isEmpty()) {
+                                subStatus = "Не найдено рабочих ссылок vless/vmess/trojan/ss/hy2"
+                            } else {
+                                val newSub = SubscriptionItem(
+                                    id = subId,
+                                    name = name,
+                                    url = "manual"
+                                )
+                                onUpdateData(subscriptions + newSub, nodes + parsed)
+                                subStatus = "Импортировано ${parsed.size} узлов"
+                            }
+                        },
+                        onRefreshSubscription = { sub ->
+                            scope.launch {
+                                isSubLoading = true
+                                subStatus = "Обновляем ${sub.name}..."
+                                runCatching {
+                                    SubscriptionParser.fetchFromUrl(sub.url, sub.name)
+                                }.onSuccess { res ->
+                                    val updatedSub = res.subscription.copy(
+                                        id = sub.id,
+                                        enabledInPool = sub.enabledInPool
+                                    )
+                                    val updatedNodes = res.nodes.map { it.copy(subscriptionId = sub.id) }
+                                    val newSubs = subscriptions.map { if (it.id == sub.id) updatedSub else it }
+                                    val newNodes = nodes.filterNot { it.subscriptionId == sub.id } + updatedNodes
+                                    onUpdateData(newSubs, newNodes)
+                                    subStatus = "Обновлено: ${updatedNodes.size} узлов"
+                                }.onFailure { err ->
+                                    subStatus = "Ошибка обновления: ${err.localizedMessage}"
+                                }
+                                isSubLoading = false
+                            }
+                        },
+                        onToggleSubscription = { sub, enabled ->
+                            val newSubs = subscriptions.map {
+                                if (it.id == sub.id) it.copy(enabledInPool = enabled) else it
+                            }
+                            onUpdateData(newSubs, nodes)
+                        },
+                        onDeleteSubscription = { sub ->
+                            onUpdateData(
+                                subscriptions.filterNot { it.id == sub.id },
+                                nodes.filterNot { it.subscriptionId == sub.id }
+                            )
+                            subStatus = "Удалена подписка ${sub.name}"
+                        },
+                        onPingAll = {
+                            scope.launch {
+                                isPinging = true
+                                subStatus = "Проверяем задержку узлов..."
+                                val updated = nodes.map { node ->
+                                    async {
+                                        val ping = SubscriptionParser.pingNode(node.host, node.port)
+                                        node.copy(pingMs = ping)
+                                    }
+                                }.awaitAll()
+                                onUpdateData(subscriptions, updated)
+                                val alive = updated.count { it.pingMs > 0 }
+                                subStatus = "Живых узлов: $alive из ${updated.size}"
+                                isPinging = false
+                            }
+                        }
+                    )
+                    2 -> PlaceholderScreen(
+                        title = "Раздельное туннелирование и ByeDPI",
+                        subtitle = "Этап 3: выбор приложений, список сайтов (Напрямую / В прокси / В ByeDPI) и автосписки .srs."
+                    )
+                    3 -> PlaceholderScreen(
+                        title = "Анализ трафика и ошибки",
+                        subtitle = "Этап 4: живой график скорости, список активных соединений и консоль логов sing-box."
+                    )
+                    4 -> SettingsScreen(
+                        settings = settings,
+                        onUpdateSettings = onUpdateSettings
+                    )
+                }
             }
         }
     }
@@ -268,28 +425,56 @@ private fun VoltVectorApp(
 @Composable
 private fun HomeScreen(
     isConnected: Boolean,
-    selectedMode: RoutingMode,
-    onModeSelected: (RoutingMode) -> Unit,
+    settings: AppSettings,
+    subscriptions: List<SubscriptionItem>,
+    nodes: List<ServerNode>,
+    onUpdateSettings: (AppSettings) -> Unit,
     onToggleConnection: () -> Unit
 ) {
+    val enabledSubIds = subscriptions.filter { it.enabledInPool }.map { it.id }.toSet()
+    val activePoolNodes = nodes.filter { it.subscriptionId in enabledSubIds }
+    val bestPing = activePoolNodes.mapNotNull { it.pingMs.takeIf { p -> p > 0 } }.minOrNull() ?: -1
+
+    val arcItems = remember(activePoolNodes, bestPing) {
+        buildList {
+            add(
+                ArcServerItem(
+                    id = "AUTO_BEST",
+                    title = "Авто-выбор (быстрейший)",
+                    subtitle = if (activePoolNodes.isEmpty()) {
+                        "Добавь подписки во вкладке «Подписки»"
+                    } else {
+                        "Объединённый пул • ${activePoolNodes.size} узлов"
+                    },
+                    pingMs = bestPing,
+                    isAuto = true
+                )
+            )
+            activePoolNodes.forEach { node ->
+                add(
+                    ArcServerItem(
+                        id = node.id,
+                        title = node.name,
+                        subtitle = "${node.protocol} • ${node.subscriptionName}",
+                        pingMs = node.pingMs,
+                        isAuto = false
+                    )
+                )
+            }
+        }
+    }
+
     val buttonColor by animateColorAsState(
-        targetValue = if (isConnected) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        },
+        targetValue = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
         label = "connectColor"
     )
     val iconColor by animateColorAsState(
-        targetValue = if (isConnected) {
-            MaterialTheme.colorScheme.onPrimary
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
+        targetValue = if (isConnected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
         label = "iconColor"
     )
     val buttonScale by animateFloatAsState(
-        targetValue = if (isConnected) 1.06f else 1f,
+        targetValue = if (isConnected) 1.05f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessLow
@@ -301,7 +486,7 @@ private fun HomeScreen(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -309,36 +494,38 @@ private fun HomeScreen(
         ) {
             RoutingMode.entries.forEach { mode ->
                 FilterChip(
-                    selected = selectedMode == mode,
-                    onClick = { onModeSelected(mode) },
+                    selected = settings.routingMode == mode,
+                    onClick = { onUpdateSettings(settings.copy(routingMode = mode)) },
                     label = { Text(mode.label) }
                 )
             }
         }
 
-        Spacer(modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.weight(0.55f))
 
         Box(
             modifier = Modifier
-                .size(184.dp)
+                .size(168.dp)
                 .scale(buttonScale)
                 .clip(CircleShape)
                 .background(buttonColor.copy(alpha = 0.22f))
-                .padding(16.dp)
+                .padding(14.dp)
                 .clip(CircleShape)
                 .background(buttonColor)
-                .clickable(onClick = onToggleConnection),
+                .bounceClick(haptic = settings.hapticsEnabled, scaleDown = 0.92f) {
+                    onToggleConnection()
+                },
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Rounded.PowerSettingsNew,
                 contentDescription = "Подключить",
                 tint = iconColor,
-                modifier = Modifier.size(64.dp)
+                modifier = Modifier.size(58.dp)
             )
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Text(
             text = if (isConnected) "Подключено" else "Отключено",
@@ -346,70 +533,27 @@ private fun HomeScreen(
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = if (isConnected) "Режим: ${selectedMode.label}" else "Нажмите для запуска маршрутизации",
-            style = MaterialTheme.typography.bodyMedium,
+            text = settings.routingMode.hint,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Spacer(modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.weight(0.45f))
 
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "Автовыбор узла",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "Нет добавленных подписок",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Speed,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "-- мс",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
-            }
-        }
+        ServerArcCarousel(
+            items = arcItems,
+            selectedId = settings.selectedNodeId,
+            hapticsEnabled = settings.hapticsEnabled,
+            onSelect = { item ->
+                onUpdateSettings(settings.copy(selectedNodeId = item.id))
+            },
+            modifier = Modifier.padding(bottom = 14.dp)
+        )
     }
 }
 
 @Composable
-private fun SectionPlaceholder(title: String, subtitle: String) {
+private fun PlaceholderScreen(title: String, subtitle: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()

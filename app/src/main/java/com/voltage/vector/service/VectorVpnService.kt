@@ -10,6 +10,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.voltage.vector.MainActivity
+import com.voltage.vector.R
 import java.io.File
 
 class VectorVpnService : VpnService() {
@@ -20,6 +21,10 @@ class VectorVpnService : VpnService() {
         const val ACTION_STATE_CHANGED = "com.voltage.vector.action.STATE_CHANGED"
         const val EXTRA_IS_RUNNING = "extra_is_running"
         const val EXTRA_MODE = "extra_mode"
+        const val EXTRA_NODE_NAME = "extra_node_name"
+        const val EXTRA_BYEDPI_ARGS = "extra_byedpi_args"
+        const val EXTRA_DNS = "extra_dns"
+        const val EXTRA_MTU = "extra_mtu"
 
         private const val CHANNEL_ID = "volt_vector_vpn_channel"
         private const val NOTIFICATION_ID = 1001
@@ -33,19 +38,28 @@ class VectorVpnService : VpnService() {
         when (intent?.action) {
             ACTION_START -> {
                 val mode = intent.getStringExtra(EXTRA_MODE) ?: "auto"
-                startTunnel(mode)
+                val nodeName = intent.getStringExtra(EXTRA_NODE_NAME) ?: "Авто-пул"
+                val byeDpiArgs = intent.getStringExtra(EXTRA_BYEDPI_ARGS)
+                    ?: "--split 1 --disorder 1 --auto=torst"
+                val dns = intent.getStringExtra(EXTRA_DNS) ?: "1.1.1.1"
+                val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
+                startTunnel(mode, nodeName, byeDpiArgs, dns, mtu)
             }
-            ACTION_STOP -> {
-                stopTunnel()
-            }
+            ACTION_STOP -> stopTunnel()
         }
         return START_STICKY
     }
 
-    private fun startTunnel(mode: String) {
+    private fun startTunnel(
+        mode: String,
+        nodeName: String,
+        byeDpiArgs: String,
+        dns: String,
+        mtu: Int
+    ) {
         if (isRunning) return
         createNotificationChannel()
-        val notification = buildNotification("Подключено • Режим: $mode")
+        val notification = buildNotification("$nodeName • $mode")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -58,14 +72,14 @@ class VectorVpnService : VpnService() {
         }
 
         if (mode == "byedpi" || mode == "hybrid") {
-            startByeDpi()
+            startByeDpi(byeDpiArgs)
         }
 
         val builder = Builder()
             .setSession("Volt Vector")
-            .setMtu(1500)
+            .setMtu(mtu)
             .addAddress("10.10.0.2", 30)
-            .addDnsServer("1.1.1.1")
+            .addDnsServer(dns)
 
         try {
             builder.addDisallowedApplication(packageName)
@@ -77,38 +91,30 @@ class VectorVpnService : VpnService() {
         notifyState(isRunning)
     }
 
-    private fun startByeDpi() {
-        val libDir = applicationInfo.nativeLibraryDir
-        val binary = File(libDir, "libciadpi.so")
+    private fun startByeDpi(rawArgs: String) {
+        val binary = File(applicationInfo.nativeLibraryDir, "libciadpi.so")
         if (!binary.exists()) return
 
         try {
             byeDpiProcess?.destroy()
-            val pb = ProcessBuilder(
+            val extraArgs = rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            val cmd = mutableListOf(
                 binary.absolutePath,
                 "--ip", "127.0.0.1",
-                "--port", "1080",
-                "--split", "1",
-                "--disorder", "1"
+                "--port", "1080"
             )
-            pb.redirectErrorStream(true)
-            byeDpiProcess = pb.start()
+            cmd.addAll(extraArgs)
+            byeDpiProcess = ProcessBuilder(cmd).redirectErrorStream(true).start()
         } catch (_: Exception) {
         }
     }
 
     private fun stopTunnel() {
         isRunning = false
-        try {
-            byeDpiProcess?.destroy()
-            byeDpiProcess = null
-        } catch (_: Exception) {
-        }
-        try {
-            tunInterface?.close()
-            tunInterface = null
-        } catch (_: Exception) {
-        }
+        runCatching { byeDpiProcess?.destroy() }
+        byeDpiProcess = null
+        runCatching { tunInterface?.close() }
+        tunInterface = null
         notifyState(false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -120,11 +126,10 @@ class VectorVpnService : VpnService() {
             .putBoolean(EXTRA_IS_RUNNING, running)
             .apply()
 
-        val broadcast = Intent(ACTION_STATE_CHANGED).apply {
+        sendBroadcast(Intent(ACTION_STATE_CHANGED).apply {
             setPackage(packageName)
             putExtra(EXTRA_IS_RUNNING, running)
-        }
-        sendBroadcast(broadcast)
+        })
     }
 
     private fun createNotificationChannel() {
@@ -136,8 +141,7 @@ class VectorVpnService : VpnService() {
             description = "Статус активного маршрутизатора Volt Vector"
             setShowBadge(false)
         }
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(channel)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
     private fun buildNotification(statusText: String): Notification {
@@ -150,7 +154,7 @@ class VectorVpnService : VpnService() {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Volt Vector")
             .setContentText(statusText)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.ic_vector_tile)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .build()
