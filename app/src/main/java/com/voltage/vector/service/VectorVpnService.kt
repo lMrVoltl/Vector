@@ -22,6 +22,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class VectorVpnService : VpnService() {
@@ -51,12 +53,14 @@ class VectorVpnService : VpnService() {
         private const val CHANNEL_ID = "volt_vector_vpn_channel"
         private const val NOTIFICATION_ID = 1001
         private val ANSI_REGEX = Regex("\u001B\\[[0-9;]*m")
+        private val LOOPBACK_IPV4: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
     }
 
     private class ProcessHandle(
         val process: Process,
         val readerThread: Thread,
-        private val lines: MutableList<String>
+        private val lines: MutableList<String>,
+        val serverStarted: AtomicBoolean = AtomicBoolean(false)
     ) {
         fun lastSummary(): String = synchronized(lines) {
             lines.lastOrNull {
@@ -66,6 +70,7 @@ class VectorVpnService : VpnService() {
     }
 
     private val vpnExecutor = Executors.newSingleThreadExecutor()
+    private val runGeneration = AtomicInteger(0)
     @Volatile private var tunInterface: ParcelFileDescriptor? = null
     @Volatile private var byeDpiHandle: ProcessHandle? = null
     @Volatile private var singBoxHandle: ProcessHandle? = null
@@ -73,6 +78,7 @@ class VectorVpnService : VpnService() {
     @Volatile private var isRunning = false
     @Volatile private var lastSingBoxError: String = ""
     @Volatile private var lastByeDpiError: String = ""
+    @Volatile private var lastProbeError: String = ""
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
@@ -114,19 +120,34 @@ class VectorVpnService : VpnService() {
                     startForeground(NOTIFICATION_ID, notification)
                 }
 
+                val gen = runGeneration.incrementAndGet()
                 vpnExecutor.execute {
+                    if (gen != runGeneration.get()) return@execute
                     val resolvedConfig = resolveSingBoxConfig(
                         configPath = singBoxConfigPath,
                         configExtra = singBoxConfigExtra,
                         repo = repo,
                         mode = mode
                     )
-                    startTunnel(mode, byeDpiArgs, dns, mtu, enableIpv6, splitMode, splitApps, resolvedConfig)
+                    if (gen != runGeneration.get()) return@execute
+                    startTunnel(
+                        mode = mode,
+                        byeDpiArgs = byeDpiArgs,
+                        dns = dns,
+                        mtu = mtu,
+                        enableIpv6 = enableIpv6,
+                        splitMode = splitMode,
+                        splitApps = splitApps,
+                        singBoxConfig = resolvedConfig,
+                        startId = startId,
+                        gen = gen
+                    )
                 }
             }
             ACTION_STOP -> {
+                val gen = runGeneration.incrementAndGet()
                 vpnExecutor.execute {
-                    stopTunnelInternal(stopService = true)
+                    stopTunnelInternal(stopService = true, startId = startId, gen = gen)
                 }
             }
         }
@@ -134,9 +155,10 @@ class VectorVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        val gen = runGeneration.incrementAndGet()
         vpnExecutor.execute {
             emitLog("WARN", "VPN", "Система отозвала разрешение VPN — остановка туннеля")
-            stopTunnelInternal(stopService = true)
+            stopTunnelInternal(stopService = true, gen = gen)
         }
         super.onRevoke()
     }
@@ -168,7 +190,7 @@ class VectorVpnService : VpnService() {
             }
             result.json
         }.getOrElse {
-            emitLog("ERROR", "Config", "Не удалось собрать конфиг: ${it.message}")
+            emitLog("ERROR", "Config", "Не удалось собрать конфиг: ${it.javaClass.simpleName}: ${it.message}")
             null
         }
     }
@@ -181,7 +203,9 @@ class VectorVpnService : VpnService() {
         enableIpv6: Boolean,
         splitMode: String,
         splitApps: List<String>,
-        singBoxConfig: String?
+        singBoxConfig: String?,
+        startId: Int,
+        gen: Int
     ) {
         if (isRunning || tunInterface != null || singBoxHandle != null || byeDpiHandle != null) {
             stopTunnelInternal(stopService = false)
@@ -189,12 +213,13 @@ class VectorVpnService : VpnService() {
 
         lastSingBoxError = ""
         lastByeDpiError = ""
+        lastProbeError = ""
 
         var byeDpiPort = -1
         if (mode == "byedpi" || mode == "hybrid") {
             val candidatePort = pickFreePort(1080)
             val handle = startByeDpi(byeDpiArgs, candidatePort)
-            if (handle != null && waitForLocalPort(candidatePort, handle, timeoutMs = 4000L)) {
+            if (handle != null && waitForLocalPort(candidatePort, handle, timeoutMs = 4000L, trustStdoutReady = false)) {
                 byeDpiPort = candidatePort
             } else {
                 handle?.let {
@@ -206,8 +231,9 @@ class VectorVpnService : VpnService() {
 
                 if (mode == "byedpi") {
                     val detail = lastByeDpiError.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
-                    emitLog("ERROR", "ByeDPI", "ByeDPI не смог открыть порт $candidatePort$detail")
-                    stopTunnelInternal(stopService = true)
+                    val probe = lastProbeError.takeIf { it.isNotBlank() }?.let { " [TCP: $it]" } ?: ""
+                    emitLog("ERROR", "ByeDPI", "ByeDPI не смог открыть порт $candidatePort$detail$probe")
+                    stopTunnelInternal(stopService = true, startId = startId, gen = gen)
                     return
                 } else {
                     val detail = lastByeDpiError.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
@@ -216,6 +242,8 @@ class VectorVpnService : VpnService() {
             }
         }
 
+        if (gen != runGeneration.get()) return
+
         val socksPort = if (mode == "byedpi") {
             byeDpiPort
         } else {
@@ -223,11 +251,13 @@ class VectorVpnService : VpnService() {
             if (port <= 0) {
                 val detail = lastSingBoxError.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
                 emitLog("ERROR", "sing-box", "Ядро не смогло открыть локальный SOCKS-порт$detail")
-                stopTunnelInternal(stopService = true)
+                stopTunnelInternal(stopService = true, startId = startId, gen = gen)
                 return
             }
             port
         }
+
+        if (gen != runGeneration.get()) return
 
         val builder = Builder()
             .setSession("Volt Vector")
@@ -269,7 +299,7 @@ class VectorVpnService : VpnService() {
         val pfd = builder.establish()
         if (pfd == null) {
             emitLog("ERROR", "TUN", "Android не выдал TUN-интерфейс")
-            stopTunnelInternal(stopService = true)
+            stopTunnelInternal(stopService = true, startId = startId, gen = gen)
             return
         }
         tunInterface = pfd
@@ -304,8 +334,8 @@ class VectorVpnService : VpnService() {
             emitLog("INFO", "Tunnel", "Мост TUN → 127.0.0.1:$socksPort активен (MTU $mtu, режим $mode)")
             notifyState(true)
         } catch (e: Throwable) {
-            emitLog("ERROR", "TProxy", "Ошибка запуска туннеля: ${e.message}")
-            stopTunnelInternal(stopService = true)
+            emitLog("ERROR", "TProxy", "Ошибка запуска туннеля: ${e.javaClass.simpleName}: ${e.message}")
+            stopTunnelInternal(stopService = true, startId = startId, gen = gen)
         }
     }
 
@@ -418,7 +448,7 @@ class VectorVpnService : VpnService() {
             } else {
                 null
             }
-        }.getOrElse { "Не удалось запустить sing-box check: ${it.message}" }
+        }.getOrElse { "Не удалось запустить sing-box check: ${it.javaClass.simpleName}: ${it.message}" }
     }
 
     private fun launchSingBoxWithRetry(configJson: String?, byeDpiPort: Int): Int {
@@ -456,8 +486,9 @@ class VectorVpnService : VpnService() {
         val candidates = listOf(firstPort, secondPort).distinct()
 
         for (port in candidates) {
+            lastProbeError = ""
             val handle = startSingBox(binary, configFile, baseConfig, port, byeDpiPort)
-            if (handle != null && waitForLocalPort(port, handle, timeoutMs = 6000L)) {
+            if (handle != null && waitForLocalPort(port, handle, timeoutMs = 8000L, trustStdoutReady = true)) {
                 return port
             }
             if (handle != null) {
@@ -471,21 +502,52 @@ class VectorVpnService : VpnService() {
                 } else if (!handle.process.isAlive) {
                     lastSingBoxError = "Процесс завершился с кодом ${handle.process.exitValue()}"
                 }
+                if (lastProbeError.isNotBlank()) {
+                    emitLog("WARN", "Probe", "Порт 127.0.0.1:$port не прошёл TCP-проверку: $lastProbeError")
+                }
             }
             singBoxHandle = null
         }
         return -1
     }
 
-    private fun waitForLocalPort(port: Int, handle: ProcessHandle, timeoutMs: Long): Boolean {
+    private fun waitForLocalPort(
+        port: Int,
+        handle: ProcessHandle,
+        timeoutMs: Long,
+        trustStdoutReady: Boolean
+    ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
+        var stdoutReadyAt = 0L
+
         while (System.currentTimeMillis() < deadline) {
             if (!handle.process.isAlive) return false
-            val ready = runCatching {
-                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 200) }
-                true
-            }.getOrDefault(false)
-            if (ready) return true
+            val probeResult = runCatching {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(LOOPBACK_IPV4, port), 250)
+                }
+            }
+            if (probeResult.isSuccess) {
+                return true
+            }
+            val err = probeResult.exceptionOrNull()
+            if (err != null) {
+                lastProbeError = "${err.javaClass.simpleName}: ${err.message}"
+            }
+
+            if (trustStdoutReady && handle.serverStarted.get() && handle.process.isAlive) {
+                val now = System.currentTimeMillis()
+                if (stdoutReadyAt == 0L) {
+                    stdoutReadyAt = now
+                } else if (now - stdoutReadyAt >= 600L) {
+                    emitLog(
+                        "WARN",
+                        "Probe",
+                        "TCP-проверка 127.0.0.1:$port не ответила ($lastProbeError), но sing-box подтвердил старт — продолжаем"
+                    )
+                    return true
+                }
+            }
             runCatching { Thread.sleep(80) }
         }
         return false
@@ -520,11 +582,18 @@ class VectorVpnService : VpnService() {
             ).redirectErrorStream(true).start()
 
             val lines = mutableListOf<String>()
+            val serverStarted = AtomicBoolean(false)
             val reader = thread(isDaemon = true, name = "singbox-log") {
                 runCatching {
                     proc.inputStream.bufferedReader().forEachLine { line ->
                         val trimmed = line.replace(ANSI_REGEX, "").trim()
                         if (trimmed.isNotEmpty()) {
+                            if (
+                                (trimmed.contains("tcp server started at", true) && trimmed.contains(":$port")) ||
+                                trimmed.contains("sing-box started (", true)
+                            ) {
+                                serverStarted.set(true)
+                            }
                             synchronized(lines) {
                                 if (lines.size >= 40) lines.removeAt(0)
                                 lines.add(trimmed.take(220))
@@ -540,12 +609,12 @@ class VectorVpnService : VpnService() {
                 }
             }
 
-            val handle = ProcessHandle(proc, reader, lines)
+            val handle = ProcessHandle(proc, reader, lines, serverStarted)
             singBoxHandle = handle
             emitLog("INFO", "sing-box", "Запуск ядра на порту $port...")
             handle
         } catch (e: Exception) {
-            lastSingBoxError = e.message ?: "Ошибка запуска процесса"
+            lastSingBoxError = "${e.javaClass.simpleName}: ${e.message}"
             emitLog("ERROR", "sing-box", "Сбой запуска: $lastSingBoxError")
             null
         }
@@ -595,13 +664,13 @@ class VectorVpnService : VpnService() {
             emitLog("INFO", "ByeDPI", "Запущен на 127.0.0.1:$port ($rawArgs)")
             handle
         } catch (e: Exception) {
-            lastByeDpiError = e.message ?: "Ошибка запуска процесса"
+            lastByeDpiError = "${e.javaClass.simpleName}: ${e.message}"
             emitLog("ERROR", "ByeDPI", "Ошибка запуска: $lastByeDpiError")
             null
         }
     }
 
-    private fun stopTunnelInternal(stopService: Boolean) {
+    private fun stopTunnelInternal(stopService: Boolean, startId: Int = -1, gen: Int = -1) {
         isRunning = false
         tproxyLogThread?.interrupt()
         tproxyLogThread = null
@@ -613,9 +682,13 @@ class VectorVpnService : VpnService() {
         runCatching { tunInterface?.close() }
         tunInterface = null
         notifyState(false)
-        if (stopService) {
+        if (stopService && (gen == -1 || gen == runGeneration.get())) {
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (startId >= 0) {
+                stopSelfResult(startId)
+            } else {
+                stopSelf()
+            }
         }
     }
 
