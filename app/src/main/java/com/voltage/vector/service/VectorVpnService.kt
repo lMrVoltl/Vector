@@ -11,8 +11,11 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.voltage.vector.MainActivity
 import com.voltage.vector.R
+import org.json.JSONObject
 import java.io.File
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -96,18 +99,21 @@ class VectorVpnService : VpnService() {
         }
 
         val socksPort = if (mode == "byedpi") {
-            1080
-        } else {
-            val started = startSingBox(singBoxConfig)
-            if (!started) {
-                emitLog("ERROR", "sing-box", "Не удалось запустить ядро sing-box")
+            if (!waitForLocalPort(1080, byeDpiProcess)) {
+                emitLog("ERROR", "ByeDPI", "Порт 1080 не открылся")
                 stopTunnel()
                 return
             }
-            10808
+            1080
+        } else {
+            val port = launchSingBoxWithRetry(singBoxConfig)
+            if (port <= 0) {
+                emitLog("ERROR", "sing-box", "Ядро не смогло открыть локальный SOCKS-порт")
+                stopTunnel()
+                return
+            }
+            port
         }
-
-        waitForLocalPort(socksPort)
 
         val builder = Builder()
             .setSession("Volt Vector")
@@ -170,16 +176,42 @@ class VectorVpnService : VpnService() {
         }
     }
 
-    private fun waitForLocalPort(port: Int) {
-        val deadline = System.currentTimeMillis() + 1500L
+    private fun pickFreePort(preferred: Int): Int {
+        if (preferred > 0) {
+            val ok = runCatching {
+                ServerSocket(preferred, 1, InetAddress.getByName("127.0.0.1")).use { true }
+            }.getOrDefault(false)
+            if (ok) return preferred
+        }
+        return runCatching {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        }.getOrDefault(10808)
+    }
+
+    private fun launchSingBoxWithRetry(configJson: String?): Int {
+        val candidates = listOf(pickFreePort(10808), pickFreePort(0))
+        for (port in candidates) {
+            if (startSingBox(configJson, port) && waitForLocalPort(port, singBoxProcess)) {
+                return port
+            }
+            killProcessCleanly(singBoxProcess)
+            singBoxProcess = null
+        }
+        return -1
+    }
+
+    private fun waitForLocalPort(port: Int, proc: Process?): Boolean {
+        val deadline = System.currentTimeMillis() + 2500L
         while (System.currentTimeMillis() < deadline) {
+            if (proc != null && !proc.isAlive) return false
             val ready = runCatching {
                 Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }
                 true
             }.getOrDefault(false)
-            if (ready) return
+            if (ready) return true
             runCatching { Thread.sleep(80) }
         }
+        return false
     }
 
     private fun killProcessCleanly(proc: Process?) {
@@ -193,7 +225,7 @@ class VectorVpnService : VpnService() {
         }
     }
 
-    private fun startSingBox(configJson: String?): Boolean {
+    private fun startSingBox(configJson: String?, port: Int): Boolean {
         val binary = File(applicationInfo.nativeLibraryDir, "libsingbox.so")
         if (!binary.exists()) {
             emitLog("ERROR", "sing-box", "Бинарник libsingbox.so не найден в APK")
@@ -201,7 +233,15 @@ class VectorVpnService : VpnService() {
         }
         val configFile = File(filesDir, "singbox_config.json")
         if (!configJson.isNullOrBlank()) {
-            configFile.writeText(configJson)
+            val patched = runCatching {
+                val root = JSONObject(configJson)
+                val inbounds = root.optJSONArray("inbounds")
+                if (inbounds != null && inbounds.length() > 0) {
+                    inbounds.getJSONObject(0).put("listen_port", port)
+                }
+                root.toString(2)
+            }.getOrDefault(configJson)
+            configFile.writeText(patched)
         }
         if (!configFile.exists()) {
             emitLog("ERROR", "sing-box", "Конфиг sing-box отсутствует")
@@ -233,7 +273,7 @@ class VectorVpnService : VpnService() {
                     }
                 }
             }
-            emitLog("INFO", "sing-box", "Ядро запущено на порту 10808")
+            emitLog("INFO", "sing-box", "Запуск ядра на порту $port...")
             true
         } catch (e: Exception) {
             emitLog("ERROR", "sing-box", "Сбой запуска: ${e.message}")

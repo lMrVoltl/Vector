@@ -113,10 +113,12 @@ object SingBoxConfigBuilder {
 
         val inbounds = JSONArray().apply {
             put(JSONObject().apply {
-                put("type", "mixed")
-                put("tag", "mixed-in")
+                put("type", "socks")
+                put("tag", "socks-in")
                 put("listen", "127.0.0.1")
                 put("listen_port", 10808)
+                put("tcp_fast_open", false)
+                put("tcp_multi_path", false)
                 put("sniff", true)
                 put("sniff_override_destination", true)
             })
