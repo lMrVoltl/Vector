@@ -1,5 +1,10 @@
 package com.voltage.vector.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +38,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -40,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,9 +57,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.voltage.vector.BuildConfig
 import com.voltage.vector.data.AppSettings
 import com.voltage.vector.data.ThemeMode
@@ -61,8 +70,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+
+private data class ReleaseInfo(
+    val tagName: String,
+    val notes: String,
+    val apkUrl: String?
+)
 
 @Composable
 fun SettingsScreen(
@@ -70,10 +87,15 @@ fun SettingsScreen(
     onUpdateSettings: (AppSettings) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+
     var showByeDpiDialog by remember { mutableStateOf(false) }
     var showDnsDialog by remember { mutableStateOf(false) }
-    var updateStatus by remember { mutableStateOf("Текущая версия: ${BuildConfig.VERSION_NAME}") }
+    var updateStatus by remember { mutableStateOf("Текущая версия: v${BuildConfig.VERSION_NAME}") }
+    var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -124,7 +146,7 @@ fun SettingsScreen(
                     iconTint = Color(0xFF00B4D8),
                     iconBg = Color(0x2200B4D8),
                     title = "Передавать HWID (как в Happ)",
-                    subtitle = "Нажми на HWID ниже, чтобы скопировать • ${settings.hwid.take(12)}...",
+                    subtitle = "Идентификатор устройства • ${settings.hwid.take(12)}...",
                     checked = settings.sendHwid,
                     onCheckedChange = {
                         onUpdateSettings(settings.copy(sendHwid = it))
@@ -228,12 +250,98 @@ fun SettingsScreen(
                     onClick = {
                         updateStatus = "Проверяем lMrVoltl/Vector..."
                         scope.launch {
-                            updateStatus = checkGithubRelease()
+                            val result = fetchLatestGithubRelease()
+                            result.onSuccess { rel ->
+                                val latestClean = rel.tagName.removePrefix("v")
+                                if (latestClean == BuildConfig.VERSION_NAME) {
+                                    updateStatus = "Установлена последняя версия (${rel.tagName})"
+                                } else {
+                                    updateStatus = "Доступна версия ${rel.tagName} (нажмите для установки)"
+                                    availableRelease = rel
+                                }
+                            }.onFailure { err ->
+                                updateStatus = err.localizedMessage ?: "Ошибка проверки обновлений"
+                            }
                         }
                     }
                 )
             }
         }
+    }
+
+    if (availableRelease != null) {
+        val rel = availableRelease!!
+        AlertDialog(
+            onDismissRequest = { if (!isDownloadingUpdate) availableRelease = null },
+            title = { Text("Доступно обновление ${rel.tagName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Установлена: v${BuildConfig.VERSION_NAME}\nНовая: ${rel.tagName}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (rel.notes.isNotBlank()) {
+                        Text(
+                            text = rel.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isDownloadingUpdate) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Скачивание: ${(downloadProgress * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDownloadingUpdate && !rel.apkUrl.isNullOrBlank(),
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !context.packageManager.canRequestPackageInstalls()
+                        ) {
+                            updateStatus = "Разрешите установку из этого источника и нажмите снова"
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:${context.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                            return@Button
+                        }
+
+                        scope.launch {
+                            isDownloadingUpdate = true
+                            downloadProgress = 0f
+                            val dl = downloadAndInstallApk(context, rel.apkUrl!!) { progress ->
+                                downloadProgress = progress
+                            }
+                            isDownloadingUpdate = false
+                            dl.onSuccess {
+                                availableRelease = null
+                                updateStatus = "Установщик запущен (${rel.tagName})"
+                            }.onFailure { err ->
+                                updateStatus = "Ошибка скачивания: ${err.localizedMessage}"
+                                VectorLogger.error("Updater", "Сбой обновления: ${err.localizedMessage}")
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isDownloadingUpdate) "Загрузка..." else "Скачать и установить")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDownloadingUpdate,
+                    onClick = { availableRelease = null }
+                ) { Text("Позже") }
+            }
+        )
     }
 
     if (showByeDpiDialog) {
@@ -409,22 +517,84 @@ private fun SettingsClickRow(
     }
 }
 
-private suspend fun checkGithubRelease(): String = withContext(Dispatchers.IO) {
-    try {
+private suspend fun fetchLatestGithubRelease(): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
+    runCatching {
         val conn = (URL("https://api.github.com/repos/lMrVoltl/Vector/releases/latest")
             .openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000
-            readTimeout = 8000
+            connectTimeout = 10000
+            readTimeout = 10000
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "VoltVector")
         }
         if (conn.responseCode == 404) {
-            return@withContext "Релизов на GitHub пока нет (версия ${BuildConfig.VERSION_NAME})"
+            throw IllegalStateException("Релизов на GitHub пока нет (текущая v${BuildConfig.VERSION_NAME})")
         }
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        val tag = JSONObject(body).optString("tag_name", "unknown")
-        "Последний релиз: $tag (установлена ${BuildConfig.VERSION_NAME})"
-    } catch (e: Exception) {
-        "Ошибка проверки: ${e.localizedMessage ?: "нет сети"}"
+        if (conn.responseCode !in 200..299) {
+            throw IllegalStateException("GitHub API вернул HTTP ${conn.responseCode}")
+        }
+        val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        val tag = json.optString("tag_name", "unknown")
+        val notes = json.optString("body", "")
+        val assets = json.optJSONArray("assets")
+        var apkUrl: String? = null
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                val name = asset.optString("name", "")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    apkUrl = asset.optString("browser_download_url")
+                    break
+                }
+            }
+        }
+        ReleaseInfo(tagName = tag, notes = notes, apkUrl = apkUrl)
+    }
+}
+
+private suspend fun downloadAndInstallApk(
+    context: Context,
+    apkUrl: String,
+    onProgress: (Float) -> Unit
+): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val apkFile = File(updatesDir, "VoltVector.apk")
+        if (apkFile.exists()) apkFile.delete()
+
+        val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 30000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "VoltVector")
+        }
+        val total = conn.contentLengthLong.coerceAtLeast(1L)
+        var downloaded = 0L
+
+        conn.inputStream.use { input ->
+            FileOutputStream(apkFile).use { output ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    output.write(buf, 0, read)
+                    downloaded += read
+                    val p = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    withContext(Dispatchers.Main) { onProgress(p) }
+                }
+            }
+        }
+
+        withContext(Dispatchers.Main) {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(installIntent)
+        }
     }
 }

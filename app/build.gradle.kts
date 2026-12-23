@@ -12,8 +12,8 @@ android {
         applicationId = "com.voltage.vector"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-beta"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 2
+        versionName = (project.findProperty("versionName") as String?) ?: "0.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
