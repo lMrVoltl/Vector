@@ -19,7 +19,12 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Compile ByeDPI (libciadpi.so for arm64-v8a)
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Compile ByeDPI (libciadpi.so)
         run: |
           NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)}}"
           CC="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
@@ -28,6 +33,25 @@ jobs:
           make CC="$CC" CFLAGS="-O2 -fPIE" LDFLAGS="-pie"
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
           cp ciadpi "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libciadpi.so"
+
+      - name: Compile hev-socks5-tunnel (libhev-socks5-tunnel.so)
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1)}}"
+          git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-socks5-tunnel
+          cd /tmp/hev-socks5-tunnel
+          "$NDK_DIR/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk APP_ABI=arm64-v8a APP_PLATFORM=android-26 APP_CFLAGS="-DPKGNAME=com/voltage/vector/service"
+          cp libs/arm64-v8a/libhev-socks5-tunnel.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so"
+
+      - name: Compile sing-box core (libsingbox.so)
+        run: |
+          git clone --depth 1 --branch v1.10.7 https://github.com/SagerNet/sing-box.git /tmp/sing-box
+          cd /tmp/sing-box
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
+            -v -trimpath \
+            -tags "with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api" \
+            -ldflags "-s -w -buildid=" \
+            -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsingbox.so" \
+            ./cmd/sing-box
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4

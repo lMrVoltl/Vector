@@ -2,6 +2,7 @@ package com.voltage.vector.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -15,7 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,11 +49,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -78,25 +81,29 @@ fun ServerArcCarousel(
     val selectedIndex = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
     val scrollPosition = remember { Animatable(selectedIndex.toFloat()) }
     var lastHapticIndex by remember { mutableIntStateOf(selectedIndex) }
+    var flingJob by remember { mutableStateOf<Job?>(null) }
+
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val itemSpacingPx = with(density) { 68.dp.toPx() }
+    val itemSpacingPx = with(density) { 54.dp.toPx() }
+    val decaySpec = remember { exponentialDecay<Float>(frictionMultiplier = 1.45f) }
+
+    LaunchedEffect(items.size) {
+        scrollPosition.updateBounds(0f, items.lastIndex.toFloat())
+    }
 
     LaunchedEffect(selectedIndex, items.size) {
         val target = selectedIndex.coerceIn(0, items.lastIndex).toFloat()
-        if (abs(scrollPosition.value - target) > 0.01f) {
+        if (abs(scrollPosition.value - target) > 0.01f && flingJob?.isActive != true) {
             scrollPosition.animateTo(
                 targetValue = target,
-                animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = 340f
-                )
+                animationSpec = spring(dampingRatio = 0.8f, stiffness = 360f)
             )
         }
     }
 
-    val arcLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val arcLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
     val activeAccent = MaterialTheme.colorScheme.primary
     val secondaryAccent = MaterialTheme.colorScheme.secondary
     val currentDisplayIndex = scrollPosition.value.roundToInt().coerceIn(0, items.lastIndex)
@@ -104,7 +111,7 @@ fun ServerArcCarousel(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .height(250.dp),
+            .heightIn(min = 290.dp),
         shape = RoundedCornerShape(26.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
@@ -115,37 +122,59 @@ fun ServerArcCarousel(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(items) {
+                    val velocityTracker = VelocityTracker()
                     detectVerticalDragGestures(
+                        onDragStart = {
+                            flingJob?.cancel()
+                            velocityTracker.resetTracking()
+                            scrollPosition.updateBounds(-0.4f, items.lastIndex + 0.4f)
+                        },
                         onDragEnd = {
-                            scope.launch {
-                                val snapped = scrollPosition.value
-                                    .roundToInt()
-                                    .coerceIn(0, items.lastIndex)
+                            val velY = velocityTracker.calculateVelocity().y
+                            val indexVelocity = (-velY / itemSpacingPx).coerceIn(-38f, 38f)
+
+                            flingJob = scope.launch {
+                                scrollPosition.updateBounds(0f, items.lastIndex.toFloat())
+                                if (abs(indexVelocity) > 0.6f) {
+                                    scrollPosition.animateDecay(
+                                        initialVelocity = indexVelocity,
+                                        animationSpec = decaySpec
+                                    ) {
+                                        val nearest = value.roundToInt().coerceIn(0, items.lastIndex)
+                                        if (nearest != lastHapticIndex) {
+                                            lastHapticIndex = nearest
+                                            if (hapticsEnabled) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    }
+                                }
+                                val snapped = scrollPosition.value.roundToInt().coerceIn(0, items.lastIndex)
                                 scrollPosition.animateTo(
                                     targetValue = snapped.toFloat(),
                                     animationSpec = spring(
                                         dampingRatio = Spring.DampingRatioLowBouncy,
-                                        stiffness = 360f
+                                        stiffness = 380f
                                     )
                                 )
                                 onSelect(items[snapped])
                             }
                         },
                         onDragCancel = {
-                            scope.launch {
-                                val snapped = scrollPosition.value
-                                    .roundToInt()
-                                    .coerceIn(0, items.lastIndex)
+                            flingJob = scope.launch {
+                                scrollPosition.updateBounds(0f, items.lastIndex.toFloat())
+                                val snapped = scrollPosition.value.roundToInt().coerceIn(0, items.lastIndex)
                                 scrollPosition.animateTo(snapped.toFloat())
                                 onSelect(items[snapped])
                             }
                         }
                     ) { change, dragAmount ->
                         change.consume()
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
                         scope.launch {
-                            val deltaIndex = -dragAmount / itemSpacingPx
+                            val deltaIndex = -dragAmount / (itemSpacingPx * 0.85f)
                             val nextVal = (scrollPosition.value + deltaIndex)
-                                .coerceIn(-0.35f, items.lastIndex + 0.35f)
+                                .coerceIn(-0.4f, items.lastIndex + 0.4f)
                             scrollPosition.snapTo(nextVal)
                             val nearest = nextVal.roundToInt().coerceIn(0, items.lastIndex)
                             if (nearest != lastHapticIndex) {
@@ -158,15 +187,14 @@ fun ServerArcCarousel(
                     }
                 }
         ) {
-            // Фоновая дуга как на видео
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val radius = size.height * 1.15f
-                val left = -radius * 1.48f
+                val left = -radius * 1.52f
                 val top = (size.height - radius * 2f) / 2f
                 drawArc(
                     color = arcLineColor,
-                    startAngle = -38f,
-                    sweepAngle = 76f,
+                    startAngle = -42f,
+                    sweepAngle = 84f,
                     useCenter = false,
                     topLeft = Offset(left, top),
                     size = Size(radius * 2f, radius * 2f),
@@ -174,21 +202,21 @@ fun ServerArcCarousel(
                 )
             }
 
-            // Элементы на дуге
+            // Показываем до 7 элементов в видимой зоне дуги
             items.forEachIndexed { index, item ->
                 val delta = index - scrollPosition.value
-                if (abs(delta) <= 2.4f) {
+                if (abs(delta) <= 3.5f) {
                     val isCentered = abs(delta) < 0.45f
                     val yOffset = delta * itemSpacingPx
-                    val xOffset = with(density) { (16f - (delta * delta) * 14f).dp.toPx() }
-                    val rotation = delta * 6.5f
-                    val scale = (1f - abs(delta) * 0.11f).coerceIn(0.78f, 1.02f)
-                    val alpha = (1f - abs(delta) * 0.44f).coerceIn(0.16f, 1f)
+                    val xOffset = with(density) { (14f - (delta * delta) * 9.5f).dp.toPx() }
+                    val rotation = delta * 4.5f
+                    val scale = (1f - abs(delta) * 0.08f).coerceIn(0.76f, 1.02f)
+                    val alpha = (1f - abs(delta) * 0.28f).coerceIn(0.18f, 1f)
 
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .fillMaxWidth(0.86f)
+                            .fillMaxWidth(0.88f)
                             .graphicsLayer {
                                 translationX = xOffset
                                 translationY = yOffset
@@ -201,38 +229,31 @@ fun ServerArcCarousel(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable {
-                                    scope.launch {
+                                    flingJob?.cancel()
+                                    flingJob = scope.launch {
+                                        scrollPosition.updateBounds(0f, items.lastIndex.toFloat())
                                         if (hapticsEnabled) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
                                         scrollPosition.animateTo(
                                             targetValue = index.toFloat(),
-                                            animationSpec = spring(
-                                                dampingRatio = 0.75f,
-                                                stiffness = 340f
-                                            )
+                                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f)
                                         )
                                         onSelect(item)
                                     }
                                 },
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (isCentered) {
-                                MaterialTheme.colorScheme.surface
-                            } else {
-                                Color.Transparent
-                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isCentered) MaterialTheme.colorScheme.surface else Color.Transparent,
                             border = if (isCentered) {
-                                BorderStroke(1.2.dp, activeAccent.copy(alpha = 0.6f))
-                            } else {
-                                null
-                            }
+                                BorderStroke(1.2.dp, activeAccent.copy(alpha = 0.65f))
+                            } else null
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -244,9 +265,9 @@ fun ServerArcCarousel(
                                         imageVector = if (item.isAuto) Icons.Rounded.AutoAwesome else Icons.Rounded.Public,
                                         contentDescription = null,
                                         tint = if (isCentered) activeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Spacer(modifier = Modifier.width(9.dp))
                                     Column {
                                         Text(
                                             text = item.title,
@@ -277,12 +298,12 @@ fun ServerArcCarousel(
                                             },
                                             fontWeight = FontWeight.SemiBold
                                         )
-                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
                                     }
                                     if (isCentered) {
                                         Box(
                                             modifier = Modifier
-                                                .size(9.dp)
+                                                .size(8.dp)
                                                 .clip(CircleShape)
                                                 .background(activeAccent)
                                         )
@@ -294,24 +315,13 @@ fun ServerArcCarousel(
                 }
             }
 
-            // Счётчик сверху справа
             Text(
                 text = "${currentDisplayIndex + 1} / ${items.size}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 12.dp, end = 16.dp)
-            )
-
-            // Подсказка снизу справа
-            Text(
-                text = "Прокрути дугу",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(bottom = 12.dp, end = 16.dp)
+                    .padding(top = 10.dp, end = 14.dp)
             )
         }
     }

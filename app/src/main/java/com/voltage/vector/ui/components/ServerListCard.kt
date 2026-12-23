@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,7 +50,7 @@ fun ServerListCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .height(250.dp),
+            .heightIn(min = 290.dp),
         shape = RoundedCornerShape(26.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
@@ -59,8 +59,8 @@ fun ServerListCard(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            contentPadding = PaddingValues(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             items(items, key = { it.id }) { item ->
                 val isSelected = item.id == selectedId
@@ -70,7 +70,7 @@ fun ServerListCard(
                         .bounceClick(haptic = hapticsEnabled, scaleDown = 0.97f) {
                             onSelect(item)
                         },
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
                     border = if (isSelected) {
                         BorderStroke(1.2.dp, activeAccent.copy(alpha = 0.65f))
@@ -81,7 +81,7 @@ fun ServerListCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -93,9 +93,9 @@ fun ServerListCard(
                                 imageVector = if (item.isAuto) Icons.Rounded.AutoAwesome else Icons.Rounded.Public,
                                 contentDescription = null,
                                 tint = if (isSelected) activeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(9.dp))
                             Column {
                                 Text(
                                     text = item.title,
@@ -126,12 +126,12 @@ fun ServerListCard(
                                     },
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                             }
                             if (isSelected) {
                                 Box(
                                     modifier = Modifier
-                                        .size(9.dp)
+                                        .size(8.dp)
                                         .clip(CircleShape)
                                         .background(activeAccent)
                                 )

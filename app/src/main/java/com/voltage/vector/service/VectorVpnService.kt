@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import com.voltage.vector.MainActivity
 import com.voltage.vector.R
 import java.io.File
+import kotlin.concurrent.thread
 
 class VectorVpnService : VpnService() {
 
@@ -19,6 +20,8 @@ class VectorVpnService : VpnService() {
         const val ACTION_START = "com.voltage.vector.action.START"
         const val ACTION_STOP = "com.voltage.vector.action.STOP"
         const val ACTION_STATE_CHANGED = "com.voltage.vector.action.STATE_CHANGED"
+        const val ACTION_LOG = "com.voltage.vector.action.LOG"
+
         const val EXTRA_IS_RUNNING = "extra_is_running"
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_NODE_NAME = "extra_node_name"
@@ -27,6 +30,11 @@ class VectorVpnService : VpnService() {
         const val EXTRA_MTU = "extra_mtu"
         const val EXTRA_SPLIT_MODE = "extra_split_mode"
         const val EXTRA_SPLIT_APPS = "extra_split_apps"
+        const val EXTRA_SINGBOX_CONFIG = "extra_singbox_config"
+
+        const val EXTRA_LOG_LEVEL = "extra_log_level"
+        const val EXTRA_LOG_TAG = "extra_log_tag"
+        const val EXTRA_LOG_MSG = "extra_log_msg"
 
         private const val CHANNEL_ID = "volt_vector_vpn_channel"
         private const val NOTIFICATION_ID = 1001
@@ -34,6 +42,7 @@ class VectorVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var byeDpiProcess: Process? = null
+    private var singBoxProcess: Process? = null
     private var isRunning = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -47,7 +56,8 @@ class VectorVpnService : VpnService() {
                 val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
                 val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "bypass"
                 val splitApps = intent.getStringArrayListExtra(EXTRA_SPLIT_APPS) ?: arrayListOf()
-                startTunnel(mode, nodeName, byeDpiArgs, dns, mtu, splitMode, splitApps)
+                val singBoxConfig = intent.getStringExtra(EXTRA_SINGBOX_CONFIG)
+                startTunnel(mode, nodeName, byeDpiArgs, dns, mtu, splitMode, splitApps, singBoxConfig)
             }
             ACTION_STOP -> stopTunnel()
         }
@@ -61,9 +71,10 @@ class VectorVpnService : VpnService() {
         dns: String,
         mtu: Int,
         splitMode: String,
-        splitApps: List<String>
+        splitApps: List<String>,
+        singBoxConfig: String?
     ) {
-        if (isRunning) return
+        if (isRunning) stopTunnelInternal(stopService = false)
         createNotificationChannel()
         val notification = buildNotification("$nodeName • $mode")
 
@@ -77,21 +88,37 @@ class VectorVpnService : VpnService() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
+        // 1. Запускаем ByeDPI при необходимости
         if (mode == "byedpi" || mode == "hybrid") {
             startByeDpi(byeDpiArgs)
         }
 
+        // 2. Запускаем sing-box (если не чистый ByeDPI)
+        val socksPort = if (mode == "byedpi") {
+            1080
+        } else {
+            val started = startSingBox(singBoxConfig)
+            if (!started) {
+                emitLog("ERROR", "sing-box", "Не удалось запустить ядро sing-box")
+                stopTunnel()
+                return
+            }
+            10808
+        }
+
+        // 3. Создаём системный TUN-интерфейс с маршрутом 0.0.0.0/0
         val builder = Builder()
             .setSession("Volt Vector")
             .setMtu(mtu)
             .addAddress("10.10.0.2", 30)
+            .addRoute("0.0.0.0", 0)
             .addDnsServer(dns)
 
         when (splitMode) {
             "only" -> {
                 if (splitApps.isNotEmpty()) {
                     splitApps.forEach { pkg ->
-                        runCatching { builder.addAllowedApplication(pkg) }
+                        if (pkg != packageName) runCatching { builder.addAllowedApplication(pkg) }
                     }
                 } else {
                     runCatching { builder.addDisallowedApplication(packageName) }
@@ -108,15 +135,93 @@ class VectorVpnService : VpnService() {
             }
         }
 
-        tunInterface = builder.establish()
-        isRunning = tunInterface != null
-        notifyState(isRunning)
+        val pfd = builder.establish()
+        if (pfd == null) {
+            emitLog("ERROR", "TUN", "Android не выдал TUN-интерфейс")
+            stopTunnel()
+            return
+        }
+        tunInterface = pfd
+
+        // 4. Подключаем hev-socks5-tunnel (TUN -> локальный SOCKS5)
+        try {
+            val tproxyConf = File(filesDir, "tproxy.conf")
+            tproxyConf.writeText(
+                """
+                tunnel:
+                  mtu: $mtu
+                socks5:
+                  port: $socksPort
+                  address: 127.0.0.1
+                  udp: 'udp'
+                misc:
+                  task-stack-size: 81920
+                """.trimIndent()
+            )
+            TProxyService.TProxyStartService(tproxyConf.absolutePath, pfd.fd)
+            isRunning = true
+            emitLog("INFO", "Tunnel", "Мост TUN → 127.0.0.1:$socksPort активен (MTU $mtu)")
+            notifyState(true)
+        } catch (e: Throwable) {
+            emitLog("ERROR", "TProxy", "Ошибка запуска туннеля: ${e.message}")
+            stopTunnel()
+        }
+    }
+
+    private fun startSingBox(configJson: String?): Boolean {
+        val binary = File(applicationInfo.nativeLibraryDir, "libsingbox.so")
+        if (!binary.exists()) {
+            emitLog("ERROR", "sing-box", "Бинарник libsingbox.so не найден в APK")
+            return false
+        }
+        val configFile = File(filesDir, "singbox_config.json")
+        if (!configJson.isNullOrBlank()) {
+            configFile.writeText(configJson)
+        }
+        if (!configFile.exists()) {
+            emitLog("ERROR", "sing-box", "Конфиг sing-box отсутствует")
+            return false
+        }
+
+        return try {
+            singBoxProcess?.destroy()
+            val proc = ProcessBuilder(
+                binary.absolutePath,
+                "run",
+                "-c", configFile.absolutePath,
+                "-D", filesDir.absolutePath
+            ).redirectErrorStream(true).start()
+            singBoxProcess = proc
+
+            thread(isDaemon = true) {
+                runCatching {
+                    proc.inputStream.bufferedReader().forEachLine { line ->
+                        val trimmed = line.trim()
+                        if (trimmed.isNotEmpty()) {
+                            val level = when {
+                                trimmed.contains("ERROR", true) || trimmed.contains("FATAL", true) -> "ERROR"
+                                trimmed.contains("WARN", true) -> "WARN"
+                                else -> "INFO"
+                            }
+                            emitLog(level, "sing-box", trimmed.take(220))
+                        }
+                    }
+                }
+            }
+            emitLog("INFO", "sing-box", "Ядро запущено на порту 10808")
+            true
+        } catch (e: Exception) {
+            emitLog("ERROR", "sing-box", "Сбой запуска: ${e.message}")
+            false
+        }
     }
 
     private fun startByeDpi(rawArgs: String) {
         val binary = File(applicationInfo.nativeLibraryDir, "libciadpi.so")
-        if (!binary.exists()) return
-
+        if (!binary.exists()) {
+            emitLog("WARN", "ByeDPI", "libciadpi.so не найден")
+            return
+        }
         try {
             byeDpiProcess?.destroy()
             val extraArgs = rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -127,20 +232,29 @@ class VectorVpnService : VpnService() {
             )
             cmd.addAll(extraArgs)
             byeDpiProcess = ProcessBuilder(cmd).redirectErrorStream(true).start()
-        } catch (_: Exception) {
+            emitLog("INFO", "ByeDPI", "Запущен на 127.0.0.1:1080 ($rawArgs)")
+        } catch (e: Exception) {
+            emitLog("ERROR", "ByeDPI", "Ошибка запуска: ${e.message}")
         }
     }
 
-    private fun stopTunnel() {
+    private fun stopTunnelInternal(stopService: Boolean) {
         isRunning = false
+        runCatching { TProxyService.TProxyStopService() }
+        runCatching { singBoxProcess?.destroy() }
+        singBoxProcess = null
         runCatching { byeDpiProcess?.destroy() }
         byeDpiProcess = null
         runCatching { tunInterface?.close() }
         tunInterface = null
         notifyState(false)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (stopService) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
+
+    private fun stopTunnel() = stopTunnelInternal(stopService = true)
 
     private fun notifyState(running: Boolean) {
         getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
@@ -151,6 +265,15 @@ class VectorVpnService : VpnService() {
         sendBroadcast(Intent(ACTION_STATE_CHANGED).apply {
             setPackage(packageName)
             putExtra(EXTRA_IS_RUNNING, running)
+        })
+    }
+
+    private fun emitLog(level: String, tag: String, msg: String) {
+        sendBroadcast(Intent(ACTION_LOG).apply {
+            setPackage(packageName)
+            putExtra(EXTRA_LOG_LEVEL, level)
+            putExtra(EXTRA_LOG_TAG, tag)
+            putExtra(EXTRA_LOG_MSG, msg)
         })
     }
 
@@ -183,7 +306,7 @@ class VectorVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        stopTunnel()
+        stopTunnelInternal(stopService = true)
         super.onDestroy()
     }
 }

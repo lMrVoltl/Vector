@@ -29,6 +29,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -82,6 +83,7 @@ import com.voltage.vector.data.AppSettings
 import com.voltage.vector.data.RoutingMode
 import com.voltage.vector.data.ServerNode
 import com.voltage.vector.data.ServerViewMode
+import com.voltage.vector.data.SingBoxConfigBuilder
 import com.voltage.vector.data.SubscriptionItem
 import com.voltage.vector.data.SubscriptionParser
 import com.voltage.vector.data.ThemeMode
@@ -128,11 +130,23 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { }
 
-    private val stateReceiver = object : BroadcastReceiver() {
+    private val serviceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == VectorVpnService.ACTION_STATE_CHANGED) {
-                isConnected = intent.getBooleanExtra(VectorVpnService.EXTRA_IS_RUNNING, false)
-                VectorLogger.info("VPN", if (isConnected) "Туннель запущен" else "Туннель остановлен")
+            when (intent?.action) {
+                VectorVpnService.ACTION_STATE_CHANGED -> {
+                    isConnected = intent.getBooleanExtra(VectorVpnService.EXTRA_IS_RUNNING, false)
+                    VectorLogger.info("VPN", if (isConnected) "Туннель запущен" else "Туннель остановлен")
+                }
+                VectorVpnService.ACTION_LOG -> {
+                    val level = intent.getStringExtra(VectorVpnService.EXTRA_LOG_LEVEL) ?: "INFO"
+                    val tag = intent.getStringExtra(VectorVpnService.EXTRA_LOG_TAG) ?: "Core"
+                    val msg = intent.getStringExtra(VectorVpnService.EXTRA_LOG_MSG) ?: return
+                    when (level) {
+                        "ERROR" -> VectorLogger.error(tag, msg)
+                        "WARN" -> VectorLogger.warn(tag, msg)
+                        else -> VectorLogger.info(tag, msg)
+                    }
+                }
             }
         }
     }
@@ -152,10 +166,14 @@ class MainActivity : ComponentActivity() {
         isConnected = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
             .getBoolean(VectorVpnService.EXTRA_IS_RUNNING, false)
 
+        val filter = IntentFilter().apply {
+            addAction(VectorVpnService.ACTION_STATE_CHANGED)
+            addAction(VectorVpnService.ACTION_LOG)
+        }
         ContextCompat.registerReceiver(
             this,
-            stateReceiver,
-            IntentFilter(VectorVpnService.ACTION_STATE_CHANGED),
+            serviceReceiver,
+            filter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
@@ -191,7 +209,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        unregisterReceiver(stateReceiver)
+        unregisterReceiver(serviceReceiver)
         super.onDestroy()
     }
 
@@ -223,15 +241,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startVpnService() {
+        val enabledSubIds = subscriptions.filter { it.enabledInPool }.map { it.id }.toSet()
+        val activePoolNodes = nodes.filter { it.subscriptionId in enabledSubIds }
+
         val activeNodeName = if (settings.selectedNodeId == "AUTO_BEST") {
-            "Авто-выбор"
+            "Авто-выбор (${activePoolNodes.size})"
         } else {
-            nodes.firstOrNull { it.id == settings.selectedNodeId }?.name ?: "Авто-выбор"
+            activePoolNodes.firstOrNull { it.id == settings.selectedNodeId }?.name ?: "Авто-выбор"
         }
 
+        val singBoxConfig = SingBoxConfigBuilder.buildConfigJson(settings, activePoolNodes)
         VectorLogger.info(
             "VPN",
-            "Запуск: режим=${settings.routingMode.label}, узел=$activeNodeName, split=${settings.splitAppMode.label}"
+            "Запуск: режим=${settings.routingMode.label}, узел=$activeNodeName, узлов в пуле=${activePoolNodes.size}"
         )
 
         val intent = Intent(this, VectorVpnService::class.java).apply {
@@ -246,6 +268,7 @@ class MainActivity : ComponentActivity() {
                 VectorVpnService.EXTRA_SPLIT_APPS,
                 ArrayList(settings.selectedAppPackages)
             )
+            putExtra(VectorVpnService.EXTRA_SINGBOX_CONFIG, singBoxConfig)
         }
         startForegroundService(intent)
     }
@@ -537,8 +560,6 @@ private fun HomeScreen(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(4.dp))
-
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -552,15 +573,15 @@ private fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.weight(0.5f))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Box(
             modifier = Modifier
-                .size(162.dp)
+                .size(134.dp)
                 .scale(buttonScale)
                 .clip(CircleShape)
                 .background(buttonColor.copy(alpha = 0.22f))
-                .padding(14.dp)
+                .padding(12.dp)
                 .clip(CircleShape)
                 .background(buttonColor)
                 .bounceClick(haptic = settings.hapticsEnabled, scaleDown = 0.92f) {
@@ -572,15 +593,15 @@ private fun HomeScreen(
                 imageVector = Icons.Rounded.PowerSettingsNew,
                 contentDescription = "Подключить",
                 tint = iconColor,
-                modifier = Modifier.size(56.dp)
+                modifier = Modifier.size(48.dp)
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Text(
             text = if (isConnected) "Подключено" else "Отключено",
-            style = MaterialTheme.typography.headlineSmall,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold
         )
         Text(
@@ -589,13 +610,12 @@ private fun HomeScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Spacer(modifier = Modifier.weight(0.35f))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // Заголовок блока серверов + кнопка переключения Дуга / Список прямо на главном экране
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .padding(bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -616,7 +636,7 @@ private fun HomeScreen(
                     onUpdateSettings(settings.copy(serverViewMode = nextMode))
                 },
                 shape = RoundedCornerShape(14.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.height(34.dp)
             ) {
                 Icon(
@@ -643,7 +663,10 @@ private fun HomeScreen(
                     (scaleOut(targetScale = 0.96f, animationSpec = tween(160)) + fadeOut(tween(150)))
             },
             label = "serverViewToggle",
-            modifier = Modifier.padding(bottom = 12.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(bottom = 10.dp)
         ) { viewMode ->
             if (viewMode == ServerViewMode.ARC) {
                 ServerArcCarousel(
@@ -652,7 +675,8 @@ private fun HomeScreen(
                     hapticsEnabled = settings.hapticsEnabled,
                     onSelect = { item ->
                         onUpdateSettings(settings.copy(selectedNodeId = item.id))
-                    }
+                    },
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
                 ServerListCard(
@@ -661,7 +685,8 @@ private fun HomeScreen(
                     hapticsEnabled = settings.hapticsEnabled,
                     onSelect = { item ->
                         onUpdateSettings(settings.copy(selectedNodeId = item.id))
-                    }
+                    },
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }
