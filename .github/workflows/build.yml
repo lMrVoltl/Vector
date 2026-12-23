@@ -55,12 +55,8 @@ jobs:
           fn_stop  = m_stop.group(1) if m_stop else "native_stop_service"
           fn_stats = m_stats.group(1) if m_stats else "native_get_stats"
 
-          code = re.sub(
-              r'JNIEXPORT\s+jint\s+JNI_OnLoad\s*\([^)]*\)\s*\{.*?\n\}',
-              'JNIEXPORT jint JNI_OnLoad (JavaVM *vm, void *reserved) { return JNI_VERSION_1_6; }',
-              code,
-              flags=re.S
-          )
+          # Полностью нейтрализуем оригинальную JNI_OnLoad
+          code = code.replace("JNI_OnLoad", "unused_JNI_OnLoad")
 
           exports = f"""
           JNIEXPORT void JNICALL
@@ -80,10 +76,14 @@ jobs:
           """
           with open("src/hev-jni.c", "w") as f:
               f.write(code + exports)
-          print(f"Patched hev-jni.c: {fn_start}, {fn_stop}, {fn_stats}")
+          print(f"Neutralized JNI_OnLoad and exported: {fn_start}, {fn_stop}, {fn_stats}")
           PYEOF
           "$NDK_DIR/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk APP_ABI=arm64-v8a APP_PLATFORM=android-26
           nm -D libs/arm64-v8a/libhev-socks5-tunnel.so | grep "Java_com_voltage_vector_service_TProxyService_TProxyStartService"
+          if nm -D libs/arm64-v8a/libhev-socks5-tunnel.so | grep -q " T JNI_OnLoad"; then
+            echo "ERROR: JNI_OnLoad still exported!"
+            exit 1
+          fi
           cp libs/arm64-v8a/libhev-socks5-tunnel.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so"
 
       - name: Compile sing-box core (libsingbox.so)
