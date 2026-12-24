@@ -327,7 +327,7 @@ object SingBoxConfigBuilder {
 
         val root = JSONObject().apply {
             put("log", JSONObject().apply {
-                put("level", "debug")
+                put("level", "info")
                 put("timestamp", false)
             })
             put("dns", dnsObj)

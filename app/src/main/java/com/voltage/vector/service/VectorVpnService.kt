@@ -666,14 +666,12 @@ class VectorVpnService : VpnService() {
                                 lines.add(trimmed.take(220))
                             }
                             val level = when {
-                                trimmed.contains("ERROR", true) || trimmed.contains("FATAL", true) -> "ERROR"
-                                trimmed.contains("WARN", true) -> "WARN"
+                                trimmed.startsWith("ERROR", true) || trimmed.startsWith("FATAL", true) -> "ERROR"
+                                trimmed.startsWith("WARN", true) -> "WARN"
                                 trimmed.startsWith("DEBUG", true) -> {
                                     val useful = listOf(
                                         "unavailable", "available", "handshake", "reality",
-                                        "x509", "tls", "refused", "reset", "error", "fail",
-                                        "timeout", "exchanged", "selected", "eof", "closed",
-                                        "rejected", "denied"
+                                        "x509", "refused", "reset", "timeout", "selected", "denied"
                                     ).any { trimmed.contains(it, ignoreCase = true) }
                                     if (!useful) return@forEachLine
                                     "INFO"
