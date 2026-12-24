@@ -284,20 +284,30 @@ class VectorVpnService : VpnService() {
             "only" -> {
                 if (splitApps.isNotEmpty()) {
                     splitApps.forEach { pkg ->
-                        if (pkg != packageName) runCatching { builder.addAllowedApplication(pkg) }
+                        if (pkg != packageName) {
+                            runCatching { builder.addAllowedApplication(pkg) }
+                                .onFailure { emitLog("WARN", "TUN", "addAllowed($pkg): ${it.message}") }
+                        }
                     }
+                    emitLog("INFO", "TUN", "Режим only: ${splitApps.size} приложений (свой пакет исключён)")
                 } else {
                     runCatching { builder.addDisallowedApplication(packageName) }
+                        .onFailure { emitLog("ERROR", "TUN", "Не удалось исключить $packageName: ${it.message}") }
                 }
             }
             "bypass" -> {
                 runCatching { builder.addDisallowedApplication(packageName) }
+                    .onSuccess { emitLog("INFO", "TUN", "Исключён свой пакет $packageName (bypass: ${splitApps.size})") }
+                    .onFailure { emitLog("ERROR", "TUN", "Не удалось исключить $packageName: ${it.message}") }
                 splitApps.forEach { pkg ->
                     runCatching { builder.addDisallowedApplication(pkg) }
+                        .onFailure { emitLog("WARN", "TUN", "addDisallowed($pkg): ${it.message}") }
                 }
             }
             else -> {
                 runCatching { builder.addDisallowedApplication(packageName) }
+                    .onSuccess { emitLog("INFO", "TUN", "Исключён свой пакет $packageName (режим $splitMode)") }
+                    .onFailure { emitLog("ERROR", "TUN", "Не удалось исключить $packageName: ${it.message}") }
             }
         }
 
@@ -606,6 +616,16 @@ class VectorVpnService : VpnService() {
                             val level = when {
                                 trimmed.contains("ERROR", true) || trimmed.contains("FATAL", true) -> "ERROR"
                                 trimmed.contains("WARN", true) -> "WARN"
+                                trimmed.startsWith("DEBUG", true) -> {
+                                    val useful = listOf(
+                                        "unavailable", "available", "handshake", "reality",
+                                        "x509", "tls", "refused", "reset", "error", "fail",
+                                        "timeout", "exchanged", "selected", "eof", "closed",
+                                        "rejected", "denied"
+                                    ).any { trimmed.contains(it, ignoreCase = true) }
+                                    if (!useful) return@forEachLine
+                                    "INFO"
+                                }
                                 else -> "INFO"
                             }
                             emitLog(level, "sing-box", trimmed.take(220))

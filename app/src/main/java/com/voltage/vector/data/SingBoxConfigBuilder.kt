@@ -81,9 +81,13 @@ object SingBoxConfigBuilder {
     ): BuildResult {
         val outbounds = JSONArray()
         val nodeTags = mutableListOf<String>()
+        val nodeDomains = linkedSetOf<String>()
+        val nodeIps = linkedSetOf<String>()
         val warnings = mutableListOf<String>()
         var skippedCount = 0
         var selectedTag: String? = null
+        var selectedOutboundObj: JSONObject? = null
+        var firstOutboundObj: JSONObject? = null
 
         nodes.forEachIndexed { idx, node ->
             val tag = "node_$idx"
@@ -91,8 +95,18 @@ object SingBoxConfigBuilder {
             if (outboundObj != null) {
                 outbounds.put(outboundObj)
                 nodeTags.add(tag)
+                if (firstOutboundObj == null) firstOutboundObj = outboundObj
+                val srv = outboundObj.optString("server").trim().lowercase()
+                if (srv.isNotBlank()) {
+                    if (isIpAddress(srv)) {
+                        if (!srv.contains(":")) nodeIps.add("$srv/32")
+                    } else {
+                        nodeDomains.add(srv)
+                    }
+                }
                 if (node.id == settings.selectedNodeId) {
                     selectedTag = tag
+                    selectedOutboundObj = outboundObj
                 }
             } else {
                 skippedCount++
@@ -170,6 +184,12 @@ object SingBoxConfigBuilder {
                 put("outbound", "any")
                 put("server", "dns_direct")
             })
+            if (nodeDomains.isNotEmpty()) {
+                put(JSONObject().apply {
+                    put("domain", JSONArray(nodeDomains.toList()))
+                    put("server", "dns_direct")
+                })
+            }
 
             // Пользовательские правила имеют приоритет над автосписками
             groupedUserRules[DomainRuleAction.DIRECT]?.takeIf { it.isNotEmpty() }?.let { list ->
@@ -251,6 +271,20 @@ object SingBoxConfigBuilder {
                 })
             }
 
+            // Никогда не заворачиваем адреса самих VPN-узлов обратно в прокси
+            if (nodeDomains.isNotEmpty()) {
+                put(JSONObject().apply {
+                    put("domain", JSONArray(nodeDomains.toList()))
+                    put("outbound", "direct")
+                })
+            }
+            if (nodeIps.isNotEmpty()) {
+                put(JSONObject().apply {
+                    put("ip_cidr", JSONArray(nodeIps.toList()))
+                    put("outbound", "direct")
+                })
+            }
+
             // Пользовательские правила обрабатываются ДО автосписков
             groupedUserRules.forEach { (action, list) ->
                 val targetOut = when (action) {
@@ -293,7 +327,7 @@ object SingBoxConfigBuilder {
 
         val root = JSONObject().apply {
             put("log", JSONObject().apply {
-                put("level", "info")
+                put("level", "debug")
                 put("timestamp", false)
             })
             put("dns", dnsObj)
@@ -306,12 +340,38 @@ object SingBoxConfigBuilder {
             })
         }
 
+        val sampleObj = selectedOutboundObj ?: firstOutboundObj
+        val debugInfo = sampleObj?.let { summarizeOutbound(it) }
+            ?: "dns=$remoteDnsAddress, directBypass=${nodeDomains.size}d/${nodeIps.size}ip"
+        warnings.add(0, "Профиль: $debugInfo | dns=$remoteDnsAddress | bypass=${nodeDomains.size}d/${nodeIps.size}ip")
+
         return BuildResult(
             json = root.toString(2),
             validNodeCount = nodeTags.size,
             skippedNodeCount = skippedCount,
             warnings = warnings
         )
+    }
+
+    private fun summarizeOutbound(obj: JSONObject): String {
+        val type = obj.optString("type")
+        val port = obj.optInt("server_port", 0)
+        val flow = obj.optString("flow").ifBlank { "none" }
+        val tls = obj.optJSONObject("tls")
+        val tlsOn = tls?.optBoolean("enabled") == true
+        val sni = tls?.optString("server_name").orEmpty().ifBlank { "none" }
+        val fp = tls?.optJSONObject("utls")?.optString("fingerprint").orEmpty().ifBlank { "none" }
+        val insecure = tls?.optBoolean("insecure") == true
+        val alpn = tls?.optJSONArray("alpn")?.let { arr ->
+            (0 until arr.length()).joinToString(",") { arr.optString(it) }
+        }.orEmpty().ifBlank { "none" }
+        val reality = tls?.optJSONObject("reality")
+        val realityOn = reality?.optBoolean("enabled") == true
+        val pbkLen = reality?.optString("public_key")?.length ?: 0
+        val sidLen = reality?.optString("short_id")?.length ?: 0
+        val net = obj.optJSONObject("transport")?.optString("type").orEmpty().ifBlank { "tcp" }
+        val xudp = obj.optString("packet_encoding").ifBlank { "none" }
+        return "$type:$port net=$net tls=$tlsOn reality=$realityOn(pbk=$pbkLen,sid=$sidLen) sni=$sni fp=$fp alpn=$alpn flow=$flow insecure=$insecure pe=$xudp"
     }
 
     private fun resolveRemoteDnsAddress(raw: String): String {

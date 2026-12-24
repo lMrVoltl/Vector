@@ -280,12 +280,17 @@ class MainActivity : ComponentActivity() {
         }
 
         val buildResult = SingBoxConfigBuilder.buildConfig(settings, activePoolNodes)
+        val profileLine = buildResult.warnings.firstOrNull { it.startsWith("Профиль:") }
+        if (profileLine != null) {
+            VectorLogger.info("Config", profileLine)
+        }
+        val realWarnings = buildResult.warnings.filterNot { it.startsWith("Профиль:") }
         if (buildResult.skippedNodeCount > 0) {
             VectorLogger.warn(
                 "Config",
                 "Пропущено некорректных/неподдерживаемых узлов: ${buildResult.skippedNodeCount} из ${activePoolNodes.size}"
             )
-            buildResult.warnings.take(3).forEach { w ->
+            realWarnings.take(3).forEach { w ->
                 VectorLogger.warn("Config", w)
             }
         }
