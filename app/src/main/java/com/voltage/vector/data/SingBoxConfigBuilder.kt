@@ -153,7 +153,7 @@ object SingBoxConfigBuilder {
         }
 
         val dnsRaw = settings.dnsServer.trim().ifBlank { "1.1.1.1" }
-        val remoteDnsAddress = if (dnsRaw.contains("://")) dnsRaw else "tcp://$dnsRaw"
+        val remoteDnsAddress = resolveRemoteDnsAddress(dnsRaw)
         val remoteDnsHost = extractDnsHost(remoteDnsAddress)
         val needsAddressResolver = remoteDnsHost.isNotBlank() && !isIpAddress(remoteDnsHost)
 
@@ -217,6 +217,7 @@ object SingBoxConfigBuilder {
             })
             put("rules", dnsRules)
             put("final", "dns_remote")
+            put("independent_cache", true)
             put("strategy", if (settings.enableIpv6) "prefer_ipv4" else "ipv4_only")
         }
 
@@ -311,6 +312,18 @@ object SingBoxConfigBuilder {
             skippedNodeCount = skippedCount,
             warnings = warnings
         )
+    }
+
+    private fun resolveRemoteDnsAddress(raw: String): String {
+        val clean = raw.trim()
+        if (clean.contains("://")) return clean
+        return when (clean) {
+            "1.1.1.1", "1.0.0.1",
+            "8.8.8.8", "8.8.4.4",
+            "9.9.9.9",
+            "94.140.14.14", "94.140.15.15" -> "https://$clean/dns-query"
+            else -> "tcp://$clean"
+        }
     }
 
     private fun normalizeDomain(raw: String): String {

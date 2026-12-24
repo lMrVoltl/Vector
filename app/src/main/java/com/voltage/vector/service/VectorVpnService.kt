@@ -259,12 +259,17 @@ class VectorVpnService : VpnService() {
 
         if (gen != runGeneration.get()) return
 
+        val tunDns = dns.trim().takeIf { raw ->
+            val parts = raw.split(".")
+            parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
+        } ?: "1.1.1.1"
+
         val builder = Builder()
             .setSession("Volt Vector")
             .setMtu(mtu)
             .addAddress("10.10.0.2", 30)
             .addRoute("0.0.0.0", 0)
-            .addDnsServer(dns)
+            .addDnsServer(tunDns)
 
         if (enableIpv6) {
             runCatching {
