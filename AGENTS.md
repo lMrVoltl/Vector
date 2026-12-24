@@ -9,8 +9,8 @@ Android-приложение (Kotlin + Jetpack Compose, Material 3 / Material Yo
 - **Сетевое ядро (процесс `:vpn`)**:
   - `libsingbox.so` (`sing-box` v1.10.7) — проксирование, `urltest`-автовыбор лучшего узла, DoH DNS, маршрутизация доменов.
   - `libhev-socks5-tunnel.so` (`TProxyService.java`) — мост между Android TUN (`10.10.0.2`) и локальным SOCKS5.
-  - `libciadpi.so` (ByeDPI) — локальный обход DPI на `127.0.0.1:1080` (режимы `Авто-пул`, `Гибрид`, `ByeDPI`).
-- **Конфиг-билдер**: `SingBoxConfigBuilder.kt` (`socks-in`, `outbound: any -> dns_direct`, авто-обход адресов VPN-серверов в `direct`, DoH `https://<ip>/dns-query` для известных DNS, `independent_cache`, приоритет пользовательских `domainRules`, пресет `ads_block`, конвертация Xray JSON, TUIC).
+  - `libciadpi.so` (ByeDPI) — локальный обход DPI (режимы `Авто-пул`, `Гибрид`, `ByeDPI`). В режимах `ByeDPI` и `Гибрид` `sing-box` стоит перед `ciadpi` (DoH DNS, блокировка QUIC `UDP:443` для YouTube/Discord, прочий UDP идёт `direct`, при сбое `sing-box` в режиме `ByeDPI` — прямой фоллбэк к `ciadpi`). Стратегия по умолчанию: `--disorder 1 --split 1+s --tlsrec 1+s` (legacy-пресеты с `--auto=torst` / `--oob 1` мигрируются автоматически).
+- **Конфиг-билдер**: `SingBoxConfigBuilder.kt` (`socks-in`, `outbound: any -> dns_direct`, авто-обход адресов VPN-серверов в `direct`, DoH `https://<ip>/dns-query` для известных DNS, `independent_cache`, блокировка QUIC для маршрутов `byedpi`, приоритет пользовательских `domainRules`, пресет `ads_block`, расширенный список доменов YouTube/Discord, конвертация Xray JSON, TUIC).
 - **Сертификаты TLS**: `VectorVpnService.kt` экспортирует корневые сертификаты из `AndroidCAStore` в `filesDir/android_ca_bundle.pem` и передаёт `SSL_CERT_FILE` / `SSL_CERT_DIR` в `sing-box` (необходимо для DoH и `urltest` при `CGO_ENABLED=0 GOOS=linux`).
 - **Уведомления**: кнопка «Отключить» прямо в шторке Android, сохранение `EXTRA_CONNECTED_SINCE`.
 - **Обновления**: встроенный загрузчик из GitHub Releases (`lMrVoltl/Vector`), подпись постоянным ключом `app/vector.p12`.

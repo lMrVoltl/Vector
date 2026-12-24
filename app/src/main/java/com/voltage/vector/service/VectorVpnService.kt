@@ -97,7 +97,7 @@ class VectorVpnService : VpnService() {
                 val mode = intent.getStringExtra(EXTRA_MODE) ?: fallbackSettings.routingMode.key
                 val nodeName = intent.getStringExtra(EXTRA_NODE_NAME) ?: "Авто-пул"
                 val byeDpiArgs = intent.getStringExtra(EXTRA_BYEDPI_ARGS)
-                    ?: fallbackSettings.byeDpiArgs.ifBlank { "--split 1 --disorder 1 --auto=torst" }
+                    ?: fallbackSettings.byeDpiArgs.ifBlank { "--disorder 1 --split 1+s --tlsrec 1+s" }
                 val dns = intent.getStringExtra(EXTRA_DNS)
                     ?: fallbackSettings.dnsServer.ifBlank { "1.1.1.1" }
                 val mtu = intent.getIntExtra(EXTRA_MTU, fallbackSettings.mtu).coerceIn(1200, 9000)
@@ -173,7 +173,6 @@ class VectorVpnService : VpnService() {
         repo: VectorRepository,
         mode: String
     ): String? {
-        if (mode == "byedpi") return null
         if (!configPath.isNullOrBlank()) {
             val f = File(configPath)
             if (f.exists() && f.length() > 0) {
@@ -248,17 +247,23 @@ class VectorVpnService : VpnService() {
 
         if (gen != runGeneration.get()) return
 
-        val socksPort = if (mode == "byedpi") {
-            byeDpiPort
-        } else {
+        val socksPort = run {
             val port = launchSingBoxWithRetry(singBoxConfig, byeDpiPort)
-            if (port <= 0) {
+            if (port > 0) {
+                if (mode == "byedpi") {
+                    emitLog("INFO", "ByeDPI", "Связка sing-box → ByeDPI (QUIC UDP:443 заблокирован для YouTube/Discord)")
+                }
+                port
+            } else if (mode == "byedpi" && byeDpiPort > 0) {
+                val detail = lastSingBoxError.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                emitLog("WARN", "sing-box", "sing-box недоступен в режиме ByeDPI$detail — прямой мост к ciadpi:$byeDpiPort")
+                byeDpiPort
+            } else {
                 val detail = lastSingBoxError.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
                 emitLog("ERROR", "sing-box", "Ядро не смогло открыть локальный SOCKS-порт$detail")
                 stopTunnelInternal(stopService = true, startId = startId, gen = gen)
                 return
             }
-            port
         }
 
         if (gen != runGeneration.get()) return
@@ -705,7 +710,10 @@ class VectorVpnService : VpnService() {
         }
         return try {
             byeDpiHandle?.let { killProcessCleanly(it.process) }
-            val extraArgs = rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            val effectiveArgs = rawArgs.trim().ifBlank { "--disorder 1 --split 1+s --tlsrec 1+s" }
+            val extraArgs = effectiveArgs.split(Regex("\\s+"))
+                .map { it.trim('"', '\'') }
+                .filter { it.isNotBlank() }
             val cmd = mutableListOf(
                 binary.absolutePath,
                 "--ip", "127.0.0.1",

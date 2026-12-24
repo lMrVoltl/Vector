@@ -151,7 +151,16 @@ class VectorRepository(private val context: Context) {
                 enableIpv6 = o.optBoolean("enableIpv6", false),
                 bypassLan = o.optBoolean("bypassLan", true),
                 dnsServer = o.optString("dnsServer", "1.1.1.1"),
-                byeDpiArgs = o.optString("byeDpiArgs", "--split 1 --disorder 1 --auto=torst"),
+                byeDpiArgs = o.optString("byeDpiArgs", "--disorder 1 --split 1+s --tlsrec 1+s").let { saved ->
+                    if (saved.isBlank() ||
+                        saved == "--split 1 --disorder 1 --auto=torst" ||
+                        saved == "--oob 1 --tlsrec 1+s --auto=torst"
+                    ) {
+                        "--disorder 1 --split 1+s --tlsrec 1+s"
+                    } else {
+                        saved
+                    }
+                },
                 selectedNodeId = o.optString("selectedNodeId", "AUTO_BEST"),
                 splitAppMode = SplitAppMode.entries.firstOrNull { it.key == o.optString("splitAppMode") }
                     ?: SplitAppMode.BYPASS,

@@ -407,15 +407,25 @@ fun SettingsScreen(
                         label = { Text("Параметры запуска ciadpi") },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = { args = "--split 1 --disorder 1 --auto=torst" }) { Text("Базовый") }
-                        TextButton(onClick = { args = "--oob 1 --tlsrec 1+s --auto=torst" }) { Text("TLS-OOB") }
+                    Text(
+                        text = "QUIC (UDP:443) блокируется автоматически в режимах ByeDPI и Гибрид, чтобы YouTube шёл по TCP.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { args = "--disorder 1 --split 1+s --tlsrec 1+s" }) { Text("Базовый") }
+                        TextButton(onClick = { args = "--split 1 --disorder 1 --tlsrec 1+s --drop-sack" }) { Text("Агрессивный") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { args = "-d1 -s1+s -r1+s -At,r,s -s1 -d3+s -s6+s -d9+s -s12+s -d15+s -s20+s -d25+s -s30+s -d35+s" }) { Text("Авто-перебор") }
+                        TextButton(onClick = { args = "-s1 -r1+s -Mh,d" }) { Text("HTTP+TLS") }
                     }
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    onUpdateSettings(settings.copy(byeDpiArgs = args.trim()))
+                    val trimmed = args.trim().ifBlank { "--disorder 1 --split 1+s --tlsrec 1+s" }
+                    onUpdateSettings(settings.copy(byeDpiArgs = trimmed))
                     showByeDpiDialog = false
                 }) { Text("Сохранить") }
             },

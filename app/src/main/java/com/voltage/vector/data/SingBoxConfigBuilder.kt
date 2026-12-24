@@ -62,12 +62,21 @@ object SingBoxConfigBuilder {
     private val YOUTUBE_BYEDPI_DOMAINS = listOf(
         "youtube.com",
         "youtu.be",
+        "yt.be",
         "googlevideo.com",
         "ytimg.com",
         "ggpht.com",
+        "youtubei.googleapis.com",
+        "youtube-nocookie.com",
+        "youtubekids.com",
+        "jnn-pa.googleapis.com",
+        "gvt1.com",
+        "gvt2.com",
         "discord.com",
         "discord.gg",
-        "discordapp.com"
+        "discordapp.com",
+        "discordapp.net",
+        "discord.media"
     )
 
     fun buildConfigJson(
@@ -287,16 +296,36 @@ object SingBoxConfigBuilder {
 
             // Пользовательские правила обрабатываются ДО автосписков
             groupedUserRules.forEach { (action, list) ->
-                val targetOut = when (action) {
-                    DomainRuleAction.PROXY -> if (hasNodes) "proxy" else "direct"
-                    DomainRuleAction.DIRECT -> "direct"
-                    DomainRuleAction.BYEDPI -> if (settings.routingMode != RoutingMode.AUTO) "byedpi" else "direct"
-                    DomainRuleAction.BLOCK -> "block"
+                val domains = JSONArray(list.map { it.domain })
+                if (action == DomainRuleAction.BYEDPI && settings.routingMode != RoutingMode.AUTO) {
+                    put(JSONObject().apply {
+                        put("domain_suffix", domains)
+                        put("network", "udp")
+                        put("port", 443)
+                        put("outbound", "block")
+                    })
+                    put(JSONObject().apply {
+                        put("domain_suffix", JSONArray(list.map { it.domain }))
+                        put("protocol", "quic")
+                        put("outbound", "block")
+                    })
+                    put(JSONObject().apply {
+                        put("domain_suffix", JSONArray(list.map { it.domain }))
+                        put("network", "tcp")
+                        put("outbound", "byedpi")
+                    })
+                } else {
+                    val targetOut = when (action) {
+                        DomainRuleAction.PROXY -> if (hasNodes) "proxy" else "direct"
+                        DomainRuleAction.DIRECT -> "direct"
+                        DomainRuleAction.BYEDPI -> "direct"
+                        DomainRuleAction.BLOCK -> "block"
+                    }
+                    put(JSONObject().apply {
+                        put("domain_suffix", domains)
+                        put("outbound", targetOut)
+                    })
                 }
-                put(JSONObject().apply {
-                    put("domain_suffix", JSONArray(list.map { it.domain }))
-                    put("outbound", targetOut)
-                })
             }
 
             if ("ads_block" in settings.autoRuleSets) {
@@ -318,9 +347,38 @@ object SingBoxConfigBuilder {
                 })
             }
             if ("youtube_byedpi" in settings.autoRuleSets && settings.routingMode == RoutingMode.HYBRID) {
+                // Блокируем QUIC (UDP:443), чтобы YouTube/Discord сразу переключились на TCP для ByeDPI
                 put(JSONObject().apply {
                     put("domain_suffix", JSONArray(YOUTUBE_BYEDPI_DOMAINS))
+                    put("network", "udp")
+                    put("port", 443)
+                    put("outbound", "block")
+                })
+                put(JSONObject().apply {
+                    put("domain_suffix", JSONArray(YOUTUBE_BYEDPI_DOMAINS))
+                    put("protocol", "quic")
+                    put("outbound", "block")
+                })
+                put(JSONObject().apply {
+                    put("domain_suffix", JSONArray(YOUTUBE_BYEDPI_DOMAINS))
+                    put("network", "tcp")
                     put("outbound", "byedpi")
+                })
+            }
+            if (settings.routingMode == RoutingMode.BYEDPI) {
+                // В режиме ByeDPI режем QUIC и пускаем прочий UDP напрямую (в ciadpi идёт только TCP)
+                put(JSONObject().apply {
+                    put("protocol", "quic")
+                    put("outbound", "block")
+                })
+                put(JSONObject().apply {
+                    put("network", "udp")
+                    put("port", 443)
+                    put("outbound", "block")
+                })
+                put(JSONObject().apply {
+                    put("network", "udp")
+                    put("outbound", "direct")
                 })
             }
         }

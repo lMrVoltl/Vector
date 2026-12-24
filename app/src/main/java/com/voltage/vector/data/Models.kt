@@ -89,7 +89,7 @@ data class AppSettings(
     val enableIpv6: Boolean = false,
     val bypassLan: Boolean = true,
     val dnsServer: String = "1.1.1.1",
-    val byeDpiArgs: String = "--split 1 --disorder 1 --auto=torst",
+    val byeDpiArgs: String = "--disorder 1 --split 1+s --tlsrec 1+s",
     val selectedNodeId: String = "AUTO_BEST",
     val splitAppMode: SplitAppMode = SplitAppMode.BYPASS,
     val selectedAppPackages: Set<String> = emptySet(),
