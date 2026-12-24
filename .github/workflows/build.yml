@@ -96,6 +96,7 @@ jobs:
 
           replacements = [
               ("if !usePlatformDefaultInterfaceMonitor {", "if !usePlatformDefaultInterfaceMonitor && needInterfaceMonitor {"),
+              ("} else {\n\t\tinterfaceMonitor := platformInterface.CreateDefaultInterfaceMonitor(", "} else if usePlatformDefaultInterfaceMonitor {\n\t\tinterfaceMonitor := platformInterface.CreateDefaultInterfaceMonitor("),
               ("return r.networkMonitor.Start()", 'if err := r.networkMonitor.Start(); err != nil { r.logger.Warn("network monitor skipped: ", err) }; return nil'),
               ("return r.interfaceMonitor.Start()", 'if err := r.interfaceMonitor.Start(); err != nil { r.logger.Warn("interface monitor skipped: ", err) }; return nil'),
               ("err := r.networkMonitor.Start()", 'err := r.networkMonitor.Start(); if err != nil { r.logger.Warn("network monitor skipped: ", err); err = nil }'),
@@ -103,7 +104,8 @@ jobs:
               ("err := r.interfaceMonitor.Start()", 'err := r.interfaceMonitor.Start(); if err != nil { r.logger.Warn("interface monitor skipped: ", err); err = nil }'),
               ("err = r.interfaceMonitor.Start()", 'err = r.interfaceMonitor.Start(); if err != nil { r.logger.Warn("interface monitor skipped: ", err); err = nil }'),
           ]
-          assert "if !usePlatformDefaultInterfaceMonitor {" in code, "Target line not found in route/router.go!"
+          assert "if !usePlatformDefaultInterfaceMonitor {" in code, "Target if line not found in route/router.go!"
+          assert "} else {\n\t\tinterfaceMonitor := platformInterface.CreateDefaultInterfaceMonitor(" in code, "Target else line not found in route/router.go!"
           for old, new in replacements:
               code = code.replace(old, new)
 
