@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.Base64
 import com.voltage.vector.MainActivity
 import com.voltage.vector.R
 import com.voltage.vector.data.SingBoxConfigBuilder
@@ -20,6 +21,8 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.KeyStore
+import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -579,6 +582,53 @@ class VectorVpnService : VpnService() {
         }
     }
 
+    private fun ensureAndroidCaBundle(): File? {
+        val outFile = File(filesDir, "android_ca_bundle.pem")
+        if (outFile.exists() && outFile.length() > 1024L) {
+            return outFile
+        }
+        return runCatching {
+            val ks = KeyStore.getInstance("AndroidCAStore")
+            ks.load(null, null)
+            val sb = StringBuilder(256 * 1024)
+            var count = 0
+            val aliases = ks.aliases()
+            while (aliases.hasMoreElements()) {
+                val alias = aliases.nextElement()
+                val cert = ks.getCertificate(alias) as? X509Certificate ?: continue
+                val b64 = Base64.encodeToString(cert.encoded, Base64.DEFAULT).trim()
+                sb.append("-----BEGIN CERTIFICATE-----\n")
+                sb.append(b64)
+                sb.append("\n-----END CERTIFICATE-----\n")
+                count++
+            }
+            if (count > 0) {
+                outFile.writeText(sb.toString())
+                emitLog("INFO", "TLS", "Экспортировано корневых сертификатов Android: $count")
+                outFile
+            } else {
+                null
+            }
+        }.onFailure {
+            emitLog("WARN", "TLS", "Не удалось прочитать AndroidCAStore: ${it.message}")
+        }.getOrNull()
+    }
+
+    private fun applyCaEnv(pb: ProcessBuilder) {
+        val env = pb.environment()
+        val bundle = ensureAndroidCaBundle()
+        if (bundle != null && bundle.exists() && bundle.length() > 0) {
+            env["SSL_CERT_FILE"] = bundle.absolutePath
+        }
+        val caDir = listOf(
+            "/apex/com.android.conscrypt/cacerts",
+            "/system/etc/security/cacerts"
+        ).firstOrNull { File(it).isDirectory }
+        if (caDir != null) {
+            env["SSL_CERT_DIR"] = caDir
+        }
+    }
+
     private fun startSingBox(
         binary: File,
         configFile: File,
@@ -589,12 +639,14 @@ class VectorVpnService : VpnService() {
         configFile.writeText(patchSingBoxConfig(baseConfig, port, byeDpiPort))
         return try {
             singBoxHandle?.let { killProcessCleanly(it.process) }
-            val proc = ProcessBuilder(
+            val pb = ProcessBuilder(
                 binary.absolutePath,
                 "run",
                 "-c", configFile.absolutePath,
                 "-D", filesDir.absolutePath
-            ).redirectErrorStream(true).start()
+            ).redirectErrorStream(true)
+            applyCaEnv(pb)
+            val proc = pb.start()
 
             val lines = mutableListOf<String>()
             val serverStarted = AtomicBoolean(false)
