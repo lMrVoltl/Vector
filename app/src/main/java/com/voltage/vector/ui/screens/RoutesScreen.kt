@@ -107,17 +107,27 @@ fun RoutesScreen(
             )
         }
 
-        if (subTab == 0) {
-            DomainsAndAutoRulesTab(
-                settings = settings,
-                onUpdateSettings = onUpdateSettings,
-                onOpenAddDomain = { showAddDomainDialog = true }
-            )
-        } else {
-            SplitAppsTab(
-                settings = settings,
-                onUpdateSettings = onUpdateSettings
-            )
+        androidx.compose.animation.AnimatedContent(
+            targetState = subTab,
+            transitionSpec = {
+                val dir = if (targetState >= initialState) 1 else -1
+                com.voltage.vector.ui.components.hyperOsTabTransition(dir)
+            },
+            label = "routesSubTab",
+            modifier = Modifier.weight(1f)
+        ) { currentSubTab ->
+            if (currentSubTab == 0) {
+                DomainsAndAutoRulesTab(
+                    settings = settings,
+                    onUpdateSettings = onUpdateSettings,
+                    onOpenAddDomain = { showAddDomainDialog = true }
+                )
+            } else {
+                SplitAppsTab(
+                    settings = settings,
+                    onUpdateSettings = onUpdateSettings
+                )
+            }
         }
     }
 
@@ -286,7 +296,9 @@ private fun DomainsAndAutoRulesTab(
         } else {
             items(settings.domainRules, key = { it.id }) { rule ->
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(),
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)

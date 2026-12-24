@@ -1,9 +1,18 @@
 package com.voltage.vector.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -87,8 +98,8 @@ fun ServerArcCarousel(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val itemSpacingPx = with(density) { 54.dp.toPx() }
-    val decaySpec = remember { exponentialDecay<Float>(frictionMultiplier = 1.45f) }
+    val itemSpacingPx = with(density) { 56.dp.toPx() }
+    val decaySpec = remember { exponentialDecay<Float>(frictionMultiplier = 1.35f) }
 
     LaunchedEffect(items.size) {
         scrollPosition.updateBounds(0f, items.lastIndex.toFloat())
@@ -99,12 +110,13 @@ fun ServerArcCarousel(
         if (abs(scrollPosition.value - target) > 0.01f && flingJob?.isActive != true) {
             scrollPosition.animateTo(
                 targetValue = target,
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 360f)
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 340f)
             )
         }
     }
 
-    val arcLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+    val containerBg = MaterialTheme.colorScheme.surfaceContainerLow
+    val arcLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     val activeAccent = MaterialTheme.colorScheme.primary
     val secondaryAccent = MaterialTheme.colorScheme.secondary
     val currentDisplayIndex = scrollPosition.value.roundToInt().coerceIn(0, items.lastIndex)
@@ -112,11 +124,9 @@ fun ServerArcCarousel(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 290.dp),
-        shape = RoundedCornerShape(26.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
-        ),
+            .heightIn(min = 280.dp),
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = containerBg),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
         Box(
@@ -128,15 +138,15 @@ fun ServerArcCarousel(
                         onDragStart = {
                             flingJob?.cancel()
                             velocityTracker.resetTracking()
-                            scrollPosition.updateBounds(-0.4f, items.lastIndex + 0.4f)
+                            scrollPosition.updateBounds(-0.45f, items.lastIndex + 0.45f)
                         },
                         onDragEnd = {
                             val velY = velocityTracker.calculateVelocity().y
-                            val indexVelocity = (-velY / itemSpacingPx).coerceIn(-38f, 38f)
+                            val indexVelocity = (-velY / itemSpacingPx).coerceIn(-40f, 40f)
 
                             flingJob = scope.launch {
                                 scrollPosition.updateBounds(0f, items.lastIndex.toFloat())
-                                if (abs(indexVelocity) > 0.6f) {
+                                if (abs(indexVelocity) > 0.55f) {
                                     scrollPosition.animateDecay(
                                         initialVelocity = indexVelocity,
                                         animationSpec = decaySpec
@@ -165,7 +175,10 @@ fun ServerArcCarousel(
                             flingJob = scope.launch {
                                 scrollPosition.updateBounds(0f, items.lastIndex.toFloat())
                                 val snapped = scrollPosition.value.roundToInt().coerceIn(0, items.lastIndex)
-                                scrollPosition.animateTo(snapped.toFloat())
+                                scrollPosition.animateTo(
+                                    targetValue = snapped.toFloat(),
+                                    animationSpec = vectorSpring()
+                                )
                                 onSelect(items[snapped])
                             }
                         }
@@ -175,7 +188,7 @@ fun ServerArcCarousel(
                         scope.launch {
                             val deltaIndex = -dragAmount / (itemSpacingPx * 0.85f)
                             val nextVal = (scrollPosition.value + deltaIndex)
-                                .coerceIn(-0.4f, items.lastIndex + 0.4f)
+                                .coerceIn(-0.45f, items.lastIndex + 0.45f)
                             scrollPosition.snapTo(nextVal)
                             val nearest = nextVal.roundToInt().coerceIn(0, items.lastIndex)
                             if (nearest != lastHapticIndex) {
@@ -201,6 +214,15 @@ fun ServerArcCarousel(
                     size = Size(radius * 2f, radius * 2f),
                     style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                 )
+                drawArc(
+                    color = activeAccent.copy(alpha = 0.72f),
+                    startAngle = -10f,
+                    sweepAngle = 20f,
+                    useCenter = false,
+                    topLeft = Offset(left, top),
+                    size = Size(radius * 2f, radius * 2f),
+                    style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
+                )
             }
 
             // Показываем до 7 элементов в видимой зоне дуги
@@ -209,10 +231,26 @@ fun ServerArcCarousel(
                 if (abs(delta) <= 3.5f) {
                     val isCentered = abs(delta) < 0.45f
                     val yOffset = delta * itemSpacingPx
-                    val xOffset = with(density) { (14f - (delta * delta) * 9.5f).dp.toPx() }
-                    val rotation = delta * 4.5f
+                    val xOffset = with(density) { (16f - (delta * delta) * 9.5f).dp.toPx() }
+                    val rotation = delta * 4.2f
                     val scale = (1f - abs(delta) * 0.08f).coerceIn(0.76f, 1.02f)
-                    val alpha = (1f - abs(delta) * 0.28f).coerceIn(0.18f, 1f)
+                    val alpha = (1f - abs(delta) * 0.28f).coerceIn(0.16f, 1f)
+
+                    val cardColor by animateColorAsState(
+                        targetValue = if (isCentered) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        animationSpec = tween(180),
+                        label = "arcCardBg"
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isCentered) activeAccent.copy(alpha = 0.65f) else Color.Transparent,
+                        animationSpec = tween(180),
+                        label = "arcCardBorder"
+                    )
+                    val elevation by animateDpAsState(
+                        targetValue = if (isCentered) 3.dp else 0.dp,
+                        animationSpec = vectorSpring(),
+                        label = "arcCardElev"
+                    )
 
                     Box(
                         modifier = Modifier
@@ -230,7 +268,7 @@ fun ServerArcCarousel(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(18.dp))
                                 .clickable {
                                     flingJob?.cancel()
                                     flingJob = scope.launch {
@@ -240,21 +278,21 @@ fun ServerArcCarousel(
                                         }
                                         scrollPosition.animateTo(
                                             targetValue = index.toFloat(),
-                                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f)
+                                            animationSpec = spring(dampingRatio = 0.76f, stiffness = 360f)
                                         )
                                         onSelect(item)
                                     }
                                 },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isCentered) MaterialTheme.colorScheme.surface else Color.Transparent,
-                            border = if (isCentered) {
-                                BorderStroke(1.2.dp, activeAccent.copy(alpha = 0.65f))
-                            } else null
+                            shape = RoundedCornerShape(18.dp),
+                            color = cardColor,
+                            tonalElevation = elevation,
+                            shadowElevation = elevation,
+                            border = if (isCentered) BorderStroke(1.2.dp, borderColor) else null
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 13.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -262,13 +300,24 @@ fun ServerArcCarousel(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(
-                                        imageVector = if (item.isAuto) Icons.Rounded.AutoAwesome else Icons.Rounded.Public,
-                                        contentDescription = null,
-                                        tint = if (isCentered) activeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(9.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (isCentered) activeAccent.copy(alpha = 0.14f)
+                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (item.isAuto) Icons.Rounded.AutoAwesome else Icons.Rounded.Public,
+                                            contentDescription = null,
+                                            tint = if (isCentered) activeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
                                     Column {
                                         Text(
                                             text = item.title,
@@ -289,16 +338,23 @@ fun ServerArcCarousel(
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (item.pingMs > 0) {
-                                        Text(
-                                            text = "${item.pingMs} мс",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = when {
-                                                item.pingMs < 120 -> MaterialTheme.colorScheme.tertiary
-                                                item.pingMs < 260 -> secondaryAccent
-                                                else -> MaterialTheme.colorScheme.error
-                                            },
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        val pingColor = when {
+                                            item.pingMs < 120 -> MaterialTheme.colorScheme.tertiary
+                                            item.pingMs < 260 -> secondaryAccent
+                                            else -> MaterialTheme.colorScheme.error
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = pingColor.copy(alpha = 0.12f)
+                                        ) {
+                                            Text(
+                                                text = "${item.pingMs} мс",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = pingColor,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
                                         Spacer(modifier = Modifier.width(6.dp))
                                     }
                                     if (isCentered) {
@@ -316,14 +372,54 @@ fun ServerArcCarousel(
                 }
             }
 
-            Text(
-                text = "${currentDisplayIndex + 1} / ${items.size}",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // Мягкое затухание сверху и снизу карточки для плавного ухода элементов
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(containerBg, Color.Transparent)
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, containerBg)
+                        )
+                    )
+            )
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 10.dp, end = 14.dp)
-            )
+                    .padding(top = 12.dp, end = 14.dp)
+            ) {
+                AnimatedContent(
+                    targetState = currentDisplayIndex + 1,
+                    transitionSpec = {
+                        (slideInVertically { it / 2 } + fadeIn(tween(120))) togetherWith
+                            (slideOutVertically { -it / 2 } + fadeOut(tween(120)))
+                    },
+                    label = "arcCounter"
+                ) { num ->
+                    Text(
+                        text = "$num / ${items.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
         }
     }
 }

@@ -1,5 +1,13 @@
 package com.voltage.vector.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -28,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,10 +60,10 @@ fun ServerListCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 290.dp),
-        shape = RoundedCornerShape(26.dp),
+            .heightIn(min = 280.dp),
+        shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
@@ -64,24 +74,44 @@ fun ServerListCard(
         ) {
             items(items, key = { it.id }) { item ->
                 val isSelected = item.id == selectedId
+                val bgColor by animateColorAsState(
+                    targetValue = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                    animationSpec = tween(200),
+                    label = "listItemBg"
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = if (isSelected) activeAccent.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f),
+                    animationSpec = tween(200),
+                    label = "listItemBorder"
+                )
+                val elevation by animateDpAsState(
+                    targetValue = if (isSelected) 2.dp else 0.dp,
+                    animationSpec = vectorSpring(),
+                    label = "listItemElev"
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = if (isSelected) activeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    animationSpec = tween(180),
+                    label = "listIconTint"
+                )
+
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .bounceClick(haptic = hapticsEnabled, scaleDown = 0.97f) {
+                        .animateItem()
+                        .bounceClick(haptic = hapticsEnabled, scaleDown = 0.96f) {
                             onSelect(item)
                         },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                    border = if (isSelected) {
-                        BorderStroke(1.2.dp, activeAccent.copy(alpha = 0.65f))
-                    } else {
-                        BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                    }
+                    shape = RoundedCornerShape(18.dp),
+                    color = bgColor,
+                    tonalElevation = elevation,
+                    shadowElevation = elevation,
+                    border = BorderStroke(if (isSelected) 1.2.dp else 0.6.dp, borderColor)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -89,13 +119,24 @@ fun ServerListCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = if (item.isAuto) Icons.Rounded.AutoAwesome else Icons.Rounded.Public,
-                                contentDescription = null,
-                                tint = if (isSelected) activeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(9.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(
+                                        if (isSelected) activeAccent.copy(alpha = 0.14f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (item.isAuto) Icons.Rounded.AutoAwesome else Icons.Rounded.Public,
+                                    contentDescription = null,
+                                    tint = iconTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
                                     text = item.title,
@@ -116,25 +157,44 @@ fun ServerListCard(
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (item.pingMs > 0) {
-                                Text(
-                                    text = "${item.pingMs} мс",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = when {
-                                        item.pingMs < 120 -> MaterialTheme.colorScheme.tertiary
-                                        item.pingMs < 260 -> secondaryAccent
-                                        else -> MaterialTheme.colorScheme.error
-                                    },
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                val pingColor = when {
+                                    item.pingMs < 120 -> MaterialTheme.colorScheme.tertiary
+                                    item.pingMs < 260 -> secondaryAccent
+                                    else -> MaterialTheme.colorScheme.error
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = pingColor.copy(alpha = 0.12f)
+                                ) {
+                                    Text(
+                                        text = "${item.pingMs} мс",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = pingColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
                             }
-                            if (isSelected) {
+                            AnimatedVisibility(
+                                visible = isSelected,
+                                enter = scaleIn(vectorSnappySpring()) + fadeIn(tween(150)),
+                                exit = scaleOut(tween(120)) + fadeOut(tween(120))
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(22.dp)
                                         .clip(CircleShape)
-                                        .background(activeAccent)
-                                )
+                                        .background(activeAccent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
                         }
                     }

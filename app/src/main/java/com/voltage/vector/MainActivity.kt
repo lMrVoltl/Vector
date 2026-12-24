@@ -23,7 +23,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -53,13 +56,13 @@ import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -72,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -90,11 +94,15 @@ import com.voltage.vector.data.ThemeMode
 import com.voltage.vector.data.VectorLogger
 import com.voltage.vector.data.VectorRepository
 import com.voltage.vector.service.VectorVpnService
+import com.voltage.vector.ui.components.AnimatedStatusDot
 import com.voltage.vector.ui.components.ArcServerItem
+import com.voltage.vector.ui.components.PulsingHaloRing
 import com.voltage.vector.ui.components.ServerArcCarousel
 import com.voltage.vector.ui.components.ServerListCard
 import com.voltage.vector.ui.components.bounceClick
 import com.voltage.vector.ui.components.hyperOsTabTransition
+import com.voltage.vector.ui.components.vectorSnappySpring
+import com.voltage.vector.ui.components.vectorSpring
 import com.voltage.vector.ui.screens.AnalysisScreen
 import com.voltage.vector.ui.screens.RoutesScreen
 import com.voltage.vector.ui.screens.SettingsScreen
@@ -113,6 +121,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var repo: VectorRepository
 
     private var isConnected by mutableStateOf(false)
+    private var isConnecting by mutableStateOf(false)
     private var settings by mutableStateOf(AppSettings())
     private var subscriptions by mutableStateOf<List<SubscriptionItem>>(emptyList())
     private var nodes by mutableStateOf<List<ServerNode>>(emptyList())
@@ -123,6 +132,7 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == RESULT_OK) {
             startVpnService()
         } else {
+            isConnecting = false
             VectorLogger.warn("VPN", "Пользователь отклонил системное разрешение VPN")
         }
     }
@@ -136,6 +146,7 @@ class MainActivity : ComponentActivity() {
             when (intent?.action) {
                 VectorVpnService.ACTION_STATE_CHANGED -> {
                     isConnected = intent.getBooleanExtra(VectorVpnService.EXTRA_IS_RUNNING, false)
+                    isConnecting = false
                     VectorLogger.info("VPN", if (isConnected) "Туннель запущен" else "Туннель остановлен")
                 }
                 VectorVpnService.ACTION_LOG -> {
@@ -143,7 +154,12 @@ class MainActivity : ComponentActivity() {
                     val tag = intent.getStringExtra(VectorVpnService.EXTRA_LOG_TAG) ?: "Core"
                     val msg = intent.getStringExtra(VectorVpnService.EXTRA_LOG_MSG) ?: return
                     when (level) {
-                        "ERROR" -> VectorLogger.error(tag, msg)
+                        "ERROR" -> {
+                            VectorLogger.error(tag, msg)
+                            if (tag in setOf("sing-box", "ByeDPI", "TUN", "TProxy", "Config")) {
+                                isConnecting = false
+                            }
+                        }
                         "WARN" -> VectorLogger.warn(tag, msg)
                         else -> VectorLogger.info(tag, msg)
                     }
@@ -191,6 +207,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 VoltVectorApp(
                     isConnected = isConnected,
+                    isConnecting = isConnecting,
                     settings = settings,
                     subscriptions = subscriptions,
                     nodes = nodes,
@@ -212,8 +229,10 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onResume() {
         super.onResume()
-        isConnected = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
+        val running = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
             .getBoolean(VectorVpnService.EXTRA_IS_RUNNING, false)
+        isConnected = running
+        if (running) isConnecting = false
     }
 
     override fun onDestroy() {
@@ -234,7 +253,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleConnection() {
-        if (isConnected) {
+        if (isConnected || isConnecting) {
+            isConnecting = false
             startService(Intent(this, VectorVpnService::class.java).apply {
                 action = VectorVpnService.ACTION_STOP
             })
@@ -249,6 +269,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startVpnService() {
+        isConnecting = true
         val enabledSubIds = subscriptions.filter { it.enabledInPool }.map { it.id }.toSet()
         val activePoolNodes = nodes.filter { it.subscriptionId in enabledSubIds && it.enabledInPool }
 
@@ -279,6 +300,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             configFile.writeText(buildResult.json)
         }.onFailure { err ->
+            isConnecting = false
             VectorLogger.error("Config", "Не удалось записать singbox_config.json: ${err.message}")
             return
         }
@@ -311,6 +333,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun VoltVectorApp(
     isConnected: Boolean,
+    isConnecting: Boolean,
     settings: AppSettings,
     subscriptions: List<SubscriptionItem>,
     nodes: List<ServerNode>,
@@ -337,17 +360,27 @@ private fun VoltVectorApp(
         topBar = {
             CenterAlignedTopAppBar(
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Icon(
                             painter = painterResource(id = R.drawable.ic_vector_tile),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(26.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Volt Vector",
                             fontWeight = FontWeight.Bold
+                        )
+                        AnimatedStatusDot(
+                            isActive = isConnected,
+                            isConnecting = isConnecting,
+                            activeColor = MaterialTheme.colorScheme.tertiary,
+                            connectingColor = MaterialTheme.colorScheme.primary,
+                            idleColor = MaterialTheme.colorScheme.outlineVariant,
+                            size = 8.dp
                         )
                     }
                 }
@@ -357,7 +390,7 @@ private fun VoltVectorApp(
             if (selectedTab == 1) {
                 FloatingActionButton(
                     onClick = { showAddDialog = true },
-                    shape = RoundedCornerShape(18.dp)
+                    shape = RoundedCornerShape(20.dp)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "Добавить подписку")
                 }
@@ -401,6 +434,7 @@ private fun VoltVectorApp(
                 when (tab) {
                     0 -> HomeScreen(
                         isConnected = isConnected,
+                        isConnecting = isConnecting,
                         settings = settings,
                         subscriptions = subscriptions,
                         nodes = nodes,
@@ -532,6 +566,7 @@ private fun VoltVectorApp(
 @Composable
 private fun HomeScreen(
     isConnected: Boolean,
+    isConnecting: Boolean,
     settings: AppSettings,
     subscriptions: List<SubscriptionItem>,
     nodes: List<ServerNode>,
@@ -572,83 +607,203 @@ private fun HomeScreen(
     }
 
     val buttonColor by animateColorAsState(
-        targetValue = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        targetValue = when {
+            isConnected -> MaterialTheme.colorScheme.primary
+            isConnecting -> MaterialTheme.colorScheme.primaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = vectorSpring(),
         label = "connectColor"
     )
     val iconColor by animateColorAsState(
-        targetValue = if (isConnected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        targetValue = when {
+            isConnected -> MaterialTheme.colorScheme.onPrimary
+            isConnecting -> MaterialTheme.colorScheme.onPrimaryContainer
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = vectorSpring(),
         label = "iconColor"
     )
+    val haloColor by animateColorAsState(
+        targetValue = if (isConnected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+        animationSpec = tween(300),
+        label = "haloColor"
+    )
     val buttonScale by animateFloatAsState(
-        targetValue = if (isConnected) 1.05f else 1f,
+        targetValue = when {
+            isConnected -> 1.05f
+            isConnecting -> 1.02f
+            else -> 1f
+        },
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessLow
         ),
         label = "connectScale"
     )
+    val statusText = when {
+        isConnecting -> "Подключаемся..."
+        isConnected -> "Подключено"
+        else -> "Отключено"
+    }
 
     Column(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Плавный Material 3 segmented pill переключатель режимов
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            RoutingMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = settings.routingMode == mode,
-                    onClick = { onUpdateSettings(settings.copy(routingMode = mode)) },
-                    label = { Text(mode.label) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RoutingMode.entries.forEach { mode ->
+                    val selected = settings.routingMode == mode
+                    val chipBg by animateColorAsState(
+                        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        animationSpec = vectorSpring(),
+                        label = "modeBg_${mode.key}"
+                    )
+                    val chipFg by animateColorAsState(
+                        targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        animationSpec = tween(180),
+                        label = "modeFg_${mode.key}"
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = chipBg,
+                        modifier = Modifier
+                            .weight(1f)
+                            .bounceClick(haptic = settings.hapticsEnabled, scaleDown = 0.95f) {
+                                onUpdateSettings(settings.copy(routingMode = mode))
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = chipFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Box(
+            modifier = Modifier.size(188.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PulsingHaloRing(
+                isActive = isConnected,
+                isConnecting = isConnecting,
+                accentColor = haloColor,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .size(136.dp)
+                    .scale(buttonScale)
+                    .clip(CircleShape)
+                    .background(buttonColor.copy(alpha = 0.2f))
+                    .padding(12.dp)
+                    .clip(CircleShape)
+                    .background(buttonColor)
+                    .bounceClick(haptic = settings.hapticsEnabled, scaleDown = 0.91f) {
+                        onToggleConnection()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PowerSettingsNew,
+                    contentDescription = "Подключить",
+                    tint = iconColor,
+                    modifier = Modifier.size(48.dp)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        AnimatedContent(
+            targetState = statusText,
+            transitionSpec = {
+                (slideInVertically(vectorSpring()) { it / 2 } + fadeIn(tween(180))) togetherWith
+                    (slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(140)))
+            },
+            label = "statusText"
+        ) { label ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AnimatedStatusDot(
+                    isActive = isConnected,
+                    isConnecting = isConnecting,
+                    activeColor = MaterialTheme.colorScheme.tertiary,
+                    connectingColor = MaterialTheme.colorScheme.primary,
+                    idleColor = MaterialTheme.colorScheme.outlineVariant
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
 
-        Box(
-            modifier = Modifier
-                .size(134.dp)
-                .scale(buttonScale)
-                .clip(CircleShape)
-                .background(buttonColor.copy(alpha = 0.22f))
-                .padding(12.dp)
-                .clip(CircleShape)
-                .background(buttonColor)
-                .bounceClick(haptic = settings.hapticsEnabled, scaleDown = 0.92f) {
-                    onToggleConnection()
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PowerSettingsNew,
-                contentDescription = "Подключить",
-                tint = iconColor,
-                modifier = Modifier.size(48.dp)
+        Spacer(modifier = Modifier.height(4.dp))
+
+        AnimatedContent(
+            targetState = settings.routingMode.hint,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            label = "modeHint"
+        ) { hint ->
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = if (isConnected) "Подключено" else "Отключено",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold
-        )
-        Text(
-            text = settings.routingMode.hint,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (bestPing > 0) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            ) {
+                Text(
+                    text = "Пул: ${activePoolNodes.size} • лучший пинг $bestPing мс",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 6.dp),
+                .padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -668,31 +823,42 @@ private fun HomeScreen(
                     }
                     onUpdateSettings(settings.copy(serverViewMode = nextMode))
                 },
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.height(34.dp)
+                shape = RoundedCornerShape(16.dp),
+                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                modifier = Modifier.height(36.dp)
             ) {
-                Icon(
-                    imageVector = if (settings.serverViewMode == ServerViewMode.ARC) {
-                        Icons.Rounded.ViewList
-                    } else {
-                        Icons.Rounded.TrackChanges
+                AnimatedContent(
+                    targetState = settings.serverViewMode,
+                    transitionSpec = {
+                        (scaleIn(vectorSnappySpring()) + fadeIn(tween(150))) togetherWith
+                            (scaleOut(tween(110)) + fadeOut(tween(110)))
                     },
-                    contentDescription = "Сменить вид",
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (settings.serverViewMode == ServerViewMode.ARC) "Список" else "Дуга",
-                    style = MaterialTheme.typography.labelMedium
-                )
+                    label = "viewToggleLabel"
+                ) { mode ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (mode == ServerViewMode.ARC) {
+                                Icons.Rounded.ViewList
+                            } else {
+                                Icons.Rounded.TrackChanges
+                            },
+                            contentDescription = "Сменить вид",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (mode == ServerViewMode.ARC) "Список" else "Дуга",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
             }
         }
 
         AnimatedContent(
             targetState = settings.serverViewMode,
             transitionSpec = {
-                (scaleIn(initialScale = 0.94f, animationSpec = spring(0.8f, 360f)) + fadeIn(tween(200))) togetherWith
+                (scaleIn(initialScale = 0.94f, animationSpec = spring(0.78f, 360f)) + fadeIn(tween(220))) togetherWith
                     (scaleOut(targetScale = 0.96f, animationSpec = tween(160)) + fadeOut(tween(150)))
             },
             label = "serverViewToggle",

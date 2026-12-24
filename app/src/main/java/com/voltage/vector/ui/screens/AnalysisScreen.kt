@@ -1,8 +1,19 @@
 package com.voltage.vector.ui.screens
 
 import android.net.TrafficStats
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Terminal
@@ -28,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,7 +53,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -53,6 +69,8 @@ import androidx.compose.ui.unit.sp
 import com.voltage.vector.data.LogLevel
 import com.voltage.vector.data.ServerNode
 import com.voltage.vector.data.VectorLogger
+import com.voltage.vector.ui.components.AnimatedStatusDot
+import com.voltage.vector.ui.components.vectorSnappySpring
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -64,11 +82,19 @@ fun AnalysisScreen(
     val logs by VectorLogger.logs.collectAsState()
     val clipboard = LocalClipboardManager.current
     var logFilter by remember { mutableStateOf<LogLevel?>(null) }
+    var copiedFeedback by remember { mutableStateOf(false) }
 
     var rxSpeed by remember { mutableLongStateOf(0L) }
     var txSpeed by remember { mutableLongStateOf(0L) }
     val rxHistory = remember { mutableStateListOf<Float>().apply { repeat(28) { add(0f) } } }
     val txHistory = remember { mutableStateListOf<Float>().apply { repeat(28) { add(0f) } } }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            delay(1400L)
+            copiedFeedback = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         var prevRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
@@ -99,15 +125,15 @@ fun AnalysisScreen(
     val txColor = MaterialTheme.colorScheme.secondary
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Карточка скорости и графика
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(28.dp),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-            )
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -115,29 +141,45 @@ fun AnalysisScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.ArrowDownward, null, tint = rxColor, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(rxColor.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.ArrowDownward, null, tint = rxColor, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text("Загрузка", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(formatSpeed(rxSpeed), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.ArrowUpward, null, tint = txColor, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Column {
+                        Column(horizontalAlignment = Alignment.End) {
                             Text("Отдача", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(formatSpeed(txSpeed), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(txColor.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, null, tint = txColor, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(74.dp)
+                        .height(82.dp)
                 ) {
                     val maxVal = maxOf(
                         rxHistory.maxOrNull() ?: 1f,
@@ -145,39 +187,98 @@ fun AnalysisScreen(
                         10240f
                     )
                     val stepX = size.width / (rxHistory.size - 1).coerceAtLeast(1)
+                    val bottomY = size.height - 4.dp.toPx()
 
-                    fun drawLineChart(points: List<Float>, color: androidx.compose.ui.graphics.Color) {
+                    fun buildSmoothPath(points: List<Float>, closeForFill: Boolean): Path {
                         val path = Path()
-                        points.forEachIndexed { idx, value ->
-                            val x = idx * stepX
-                            val y = size.height - (value / maxVal) * (size.height - 8.dp.toPx()) - 4.dp.toPx()
-                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        if (points.isEmpty()) return path
+                        val coords = points.mapIndexed { idx, value ->
+                            Offset(
+                                x = idx * stepX,
+                                y = bottomY - (value / maxVal) * (bottomY - 6.dp.toPx())
+                            )
                         }
-                        drawPath(path, color = color, style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round))
+                        path.moveTo(coords.first().x, coords.first().y)
+                        for (i in 1 until coords.size) {
+                            val prev = coords[i - 1]
+                            val cur = coords[i]
+                            val cx = (prev.x + cur.x) / 2f
+                            path.cubicTo(cx, prev.y, cx, cur.y, cur.x, cur.y)
+                        }
+                        if (closeForFill) {
+                            path.lineTo(coords.last().x, bottomY)
+                            path.lineTo(coords.first().x, bottomY)
+                            path.close()
+                        }
+                        return path
                     }
 
+                    // Тонкая сетка
                     drawLine(
-                        color = rxColor.copy(alpha = 0.15f),
-                        start = Offset(0f, size.height - 2f),
-                        end = Offset(size.width, size.height - 2f),
+                        color = rxColor.copy(alpha = 0.14f),
+                        start = Offset(0f, bottomY),
+                        end = Offset(size.width, bottomY),
                         strokeWidth = 1.dp.toPx()
                     )
-                    drawLineChart(txHistory, txColor.copy(alpha = 0.7f))
-                    drawLineChart(rxHistory, rxColor)
+                    drawLine(
+                        color = rxColor.copy(alpha = 0.08f),
+                        start = Offset(0f, bottomY * 0.5f),
+                        end = Offset(size.width, bottomY * 0.5f),
+                        strokeWidth = 1.dp.toPx()
+                    )
+
+                    drawPath(
+                        path = buildSmoothPath(txHistory, closeForFill = true),
+                        brush = Brush.verticalGradient(
+                            colors = listOf(txColor.copy(alpha = 0.18f), Color.Transparent),
+                            startY = 0f,
+                            endY = bottomY
+                        )
+                    )
+                    drawPath(
+                        path = buildSmoothPath(txHistory, closeForFill = false),
+                        color = txColor.copy(alpha = 0.72f),
+                        style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                    )
+
+                    drawPath(
+                        path = buildSmoothPath(rxHistory, closeForFill = true),
+                        brush = Brush.verticalGradient(
+                            colors = listOf(rxColor.copy(alpha = 0.28f), Color.Transparent),
+                            startY = 0f,
+                            endY = bottomY
+                        )
+                    )
+                    drawPath(
+                        path = buildSmoothPath(rxHistory, closeForFill = false),
+                        color = rxColor,
+                        style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Статус: ${if (isConnected) "Туннель активен" else "Отключено"} • Живых узлов: $aliveCount/${nodes.size} • Лучший пинг: ${bestPing?.let { "$it мс" } ?: "--"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AnimatedStatusDot(
+                        isActive = isConnected,
+                        isConnecting = false,
+                        activeColor = MaterialTheme.colorScheme.tertiary,
+                        connectingColor = MaterialTheme.colorScheme.primary,
+                        idleColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${if (isConnected) "Туннель активен" else "Отключено"} • Живых: $aliveCount/${nodes.size} • Лучший: ${bestPing?.let { "$it мс" } ?: "--"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Заголовок логов
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -192,8 +293,23 @@ fun AnalysisScreen(
                 IconButton(onClick = {
                     val allText = filteredLogs.joinToString("\n") { "[${it.timestamp}] ${it.level.label}/${it.tag}: ${it.message}" }
                     clipboard.setText(AnnotatedString(allText))
+                    copiedFeedback = true
                 }) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Копировать", modifier = Modifier.size(19.dp))
+                    AnimatedContent(
+                        targetState = copiedFeedback,
+                        transitionSpec = {
+                            (scaleIn(vectorSnappySpring()) + fadeIn(tween(120))) togetherWith
+                                (scaleOut(tween(100)) + fadeOut(tween(100)))
+                        },
+                        label = "copyIcon"
+                    ) { done ->
+                        Icon(
+                            imageVector = if (done) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Копировать",
+                            tint = if (done) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
                 IconButton(onClick = { VectorLogger.clear() }) {
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = "Очистить", modifier = Modifier.size(20.dp))
@@ -202,7 +318,7 @@ fun AnalysisScreen(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = logFilter == null, onClick = { logFilter = null }, label = { Text("Все") })
+            FilterChip(selected = logFilter == null, onClick = { logFilter = null }, label = { Text("Все (${logs.size})") })
             FilterChip(selected = logFilter == LogLevel.INFO, onClick = { logFilter = LogLevel.INFO }, label = { Text("Инфо") })
             FilterChip(selected = logFilter == LogLevel.ERROR, onClick = { logFilter = LogLevel.ERROR }, label = { Text("Ошибки") })
         }
@@ -216,31 +332,49 @@ fun AnalysisScreen(
         ) {
             if (filteredLogs.isEmpty()) {
                 item {
-                    Text(
-                        text = "Событий пока нет. Подключи туннель или обнови подписку.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Событий пока нет. Подключи туннель или обнови подписку.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
                 }
             } else {
                 items(filteredLogs, key = { it.id }) { entry ->
-                    val badgeColor = when (entry.level) {
-                        LogLevel.ERROR -> MaterialTheme.colorScheme.error
-                        LogLevel.WARN -> MaterialTheme.colorScheme.secondary
-                        LogLevel.INFO -> MaterialTheme.colorScheme.tertiary
-                    }
+                    val badgeColor by animateColorAsState(
+                        targetValue = when (entry.level) {
+                            LogLevel.ERROR -> MaterialTheme.colorScheme.error
+                            LogLevel.WARN -> MaterialTheme.colorScheme.secondary
+                            LogLevel.INFO -> MaterialTheme.colorScheme.tertiary
+                        },
+                        animationSpec = tween(160),
+                        label = "logBadgeColor"
+                    )
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        border = BorderStroke(
+                            0.7.dp,
+                            if (entry.level == LogLevel.ERROR) badgeColor.copy(alpha = 0.35f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                         )
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "${entry.level.label} • ${entry.tag}",
@@ -256,7 +390,7 @@ fun AnalysisScreen(
                                     fontFamily = FontFamily.Monospace
                                 )
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = entry.message,
                                 fontSize = 12.sp,

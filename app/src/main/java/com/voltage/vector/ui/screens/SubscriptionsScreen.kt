@@ -1,6 +1,16 @@
 package com.voltage.vector.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,12 +54,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.voltage.vector.data.ServerNode
 import com.voltage.vector.data.SubscriptionItem
+import com.voltage.vector.ui.components.vectorSpring
 import java.util.Locale
 
 @Composable
@@ -81,7 +93,7 @@ fun SubscriptionsScreen(
             FilledTonalButton(
                 onClick = onOpenAddDialog,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -92,7 +104,7 @@ fun SubscriptionsScreen(
                 onClick = onPingAll,
                 enabled = nodes.isNotEmpty() && !isPinging,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(18.dp)
             ) {
                 if (isPinging) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -104,26 +116,35 @@ fun SubscriptionsScreen(
             }
         }
 
-        if (isLoading) {
+        AnimatedVisibility(
+            visible = isLoading,
+            enter = expandVertically(vectorSpring()) + fadeIn(tween(180)),
+            exit = shrinkVertically(vectorSpring()) + fadeOut(tween(160))
+        ) {
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
             )
         }
 
-        if (!statusMessage.isNullOrBlank()) {
+        AnimatedVisibility(
+            visible = !statusMessage.isNullOrBlank(),
+            enter = expandVertically(vectorSpring()) + fadeIn(tween(200)),
+            exit = shrinkVertically(vectorSpring()) + fadeOut(tween(160))
+        ) {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 4.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer
                 )
             ) {
                 Text(
-                    text = statusMessage,
+                    text = statusMessage.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(12.dp)
@@ -139,13 +160,21 @@ fun SubscriptionsScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Dns,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(54.dp)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Dns,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = "Подписок пока нет",
                     style = MaterialTheme.typography.titleLarge,
@@ -153,14 +182,14 @@ fun SubscriptionsScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Добавь ссылки подписок (как в Happ) или ключи vless://, vmess://, trojan://, ss://, hy2:// — Volt Vector объединит их в один общий пул.",
+                    text = "Добавь ссылки подписок (как в Happ) или ключи vless://, vmess://, trojan://, ss://, hy2://, tuic:// — Volt Vector объединит их в один общий пул.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(18.dp))
                 Button(
                     onClick = onOpenAddDialog,
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Icon(Icons.Rounded.Link, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -178,11 +207,15 @@ fun SubscriptionsScreen(
                     val bestPing = subNodes.mapNotNull { it.pingMs.takeIf { p -> p > 0 } }.minOrNull()
 
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem()
+                            .animateContentSize(animationSpec = vectorSpring()),
+                        shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                        )
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(
@@ -220,7 +253,9 @@ fun SubscriptionsScreen(
                                 val ratio = (sub.usedBytes.toFloat() / sub.totalBytes.toFloat()).coerceIn(0f, 1f)
                                 LinearProgressIndicator(
                                     progress = { ratio },
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -230,7 +265,7 @@ fun SubscriptionsScreen(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End
@@ -274,7 +309,7 @@ fun SubscriptionsScreen(
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        label = { Text("https://... или vless:// / trojan:// / ss://") },
+                        label = { Text("https://... или vless:// / trojan:// / ss:// / tuic://") },
                         minLines = 3,
                         maxLines = 6,
                         modifier = Modifier.fillMaxWidth()
