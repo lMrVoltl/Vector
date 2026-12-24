@@ -2,7 +2,12 @@ package com.voltage.vector.ui.screens
 
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -24,6 +30,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -34,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +62,7 @@ import com.voltage.vector.data.AppSettings
 import com.voltage.vector.data.DomainRule
 import com.voltage.vector.data.DomainRuleAction
 import com.voltage.vector.data.SplitAppMode
+import com.voltage.vector.ui.components.hyperOsTabTransition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -74,6 +83,16 @@ private val AUTO_RULE_PRESETS = listOf(
     AutoRulePreset("banks_direct", "Банки и Госуслуги", "Сбер, Т-Банк, Альфа, Госуслуги — напрямую"),
     AutoRulePreset("youtube_byedpi", "YouTube и Discord → ByeDPI", "Обход DPI напрямую без потери скорости"),
     AutoRulePreset("ads_block", "Блокировка рекламы и трекеров", "Сброс рекламных доменов на уровне маршрута")
+)
+
+private val QUICK_DOMAIN_PRESETS = listOf(
+    "instagram.com",
+    "x.com",
+    "spotify.com",
+    "twitch.tv",
+    "openai.com",
+    "chatgpt.com",
+    "notion.so"
 )
 
 @Composable
@@ -107,11 +126,11 @@ fun RoutesScreen(
             )
         }
 
-        androidx.compose.animation.AnimatedContent(
+        AnimatedContent(
             targetState = subTab,
             transitionSpec = {
                 val dir = if (targetState >= initialState) 1 else -1
-                com.voltage.vector.ui.components.hyperOsTabTransition(dir)
+                hyperOsTabTransition(dir)
             },
             label = "routesSubTab",
             modifier = Modifier.weight(1f)
@@ -133,7 +152,7 @@ fun RoutesScreen(
 
     if (showAddDomainDialog) {
         var domainInput by remember { mutableStateOf("") }
-        var action by remember { mutableStateOf(DomainRuleAction.DIRECT) }
+        var action by remember { mutableStateOf(DomainRuleAction.PROXY) }
 
         AlertDialog(
             onDismissRequest = { showAddDomainDialog = false },
@@ -147,6 +166,23 @@ fun RoutesScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Text(
+                        text = "Быстрый выбор",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        QUICK_DOMAIN_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = domainInput.equals(preset, ignoreCase = true),
+                                onClick = { domainInput = preset },
+                                label = { Text(preset) }
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DomainRuleAction.entries.take(2).forEach { act ->
                             FilterChip(
@@ -172,11 +208,16 @@ fun RoutesScreen(
                     enabled = domainInput.isNotBlank(),
                     onClick = {
                         val clean = domainInput.trim()
+                            .lowercase()
                             .removePrefix("https://")
                             .removePrefix("http://")
                             .substringBefore("/")
-                        val newRule = DomainRule(UUID.randomUUID().toString(), clean, action)
-                        onUpdateSettings(settings.copy(domainRules = settings.domainRules + newRule))
+                            .substringBefore("?")
+                            .substringBefore(":")
+                        if (clean.isNotBlank()) {
+                            val newRule = DomainRule(UUID.randomUUID().toString(), clean, action)
+                            onUpdateSettings(settings.copy(domainRules = settings.domainRules + newRule))
+                        }
                         showAddDomainDialog = false
                     }
                 ) { Text("Добавить") }
@@ -211,11 +252,23 @@ private fun DomainsAndAutoRulesTab(
 
         items(AUTO_RULE_PRESETS, key = { it.id }) { preset ->
             val enabled = preset.id in settings.autoRuleSets
+            val iconTint by animateColorAsState(
+                targetValue = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = tween(180),
+                label = "presetTint_${preset.id}"
+            )
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateItem(),
+                shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                 )
             ) {
                 Row(
@@ -231,7 +284,7 @@ private fun DomainsAndAutoRulesTab(
                     Icon(
                         Icons.Rounded.Shield,
                         contentDescription = null,
-                        tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = iconTint
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -280,13 +333,13 @@ private fun DomainsAndAutoRulesTab(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     )
                 ) {
                     Text(
-                        text = "Здесь можно добавить конкретные домены и выбрать для каждого: пускать в прокси, напрямую, через ByeDPI или блокировать.",
+                        text = "Здесь можно добавить конкретные домены и выбрать для каждого: пускать в прокси, напрямую, через ByeDPI или блокировать. Пользовательские правила имеют приоритет выше автосписков.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
@@ -295,28 +348,66 @@ private fun DomainsAndAutoRulesTab(
             }
         } else {
             items(settings.domainRules, key = { it.id }) { rule ->
+                val badgeColor by animateColorAsState(
+                    targetValue = when (rule.action) {
+                        DomainRuleAction.PROXY -> MaterialTheme.colorScheme.primary
+                        DomainRuleAction.DIRECT -> MaterialTheme.colorScheme.tertiary
+                        DomainRuleAction.BYEDPI -> MaterialTheme.colorScheme.secondary
+                        DomainRuleAction.BLOCK -> MaterialTheme.colorScheme.error
+                    },
+                    animationSpec = tween(180),
+                    label = "ruleActionColor"
+                )
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .animateItem(),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                    )
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.25f))
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .clickable {
+                                val all = DomainRuleAction.entries
+                                val nextAction = all[(all.indexOf(rule.action) + 1) % all.size]
+                                val updated = settings.domainRules.map {
+                                    if (it.id == rule.id) it.copy(action = nextAction) else it
+                                }
+                                onUpdateSettings(settings.copy(domainRules = updated))
+                            }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(rule.domain, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            Text(
-                                text = "Маршрут: ${rule.action.label}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = badgeColor.copy(alpha = 0.14f)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.SwapHoriz,
+                                        contentDescription = null,
+                                        tint = badgeColor,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = rule.action.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = badgeColor
+                                    )
+                                }
+                            }
                         }
                         IconButton(onClick = {
                             onUpdateSettings(settings.copy(domainRules = settings.domainRules.filterNot { it.id == rule.id }))
@@ -383,7 +474,7 @@ private fun SplitAppsTab(
             leadingIcon = { Icon(Icons.Rounded.Search, null) },
             placeholder = { Text("Поиск приложения...") },
             singleLine = true,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -397,10 +488,17 @@ private fun SplitAppsTab(
             items(filtered, key = { it.packageName }) { app ->
                 val checked = app.packageName in settings.selectedAppPackages
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    border = BorderStroke(
+                        0.8.dp,
+                        if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
                     )
                 ) {
                     Row(

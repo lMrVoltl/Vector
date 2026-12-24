@@ -32,10 +32,13 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +53,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,15 +68,30 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voltage.vector.data.LogLevel
 import com.voltage.vector.data.ServerNode
 import com.voltage.vector.data.VectorLogger
 import com.voltage.vector.ui.components.AnimatedStatusDot
+import com.voltage.vector.ui.components.bounceClick
 import com.voltage.vector.ui.components.vectorSnappySpring
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+
+private data class IpCheckResult(
+    val ip: String,
+    val subtitle: String,
+    val latencyMs: Int,
+    val isError: Boolean = false
+)
 
 @Composable
 fun AnalysisScreen(
@@ -81,19 +100,32 @@ fun AnalysisScreen(
 ) {
     val logs by VectorLogger.logs.collectAsState()
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var logFilter by remember { mutableStateOf<LogLevel?>(null) }
     var copiedFeedback by remember { mutableStateOf(false) }
 
     var rxSpeed by remember { mutableLongStateOf(0L) }
     var txSpeed by remember { mutableLongStateOf(0L) }
+    var peakRxSpeed by remember { mutableLongStateOf(0L) }
+    var sessionRxBytes by remember { mutableLongStateOf(0L) }
+    var sessionTxBytes by remember { mutableLongStateOf(0L) }
     val rxHistory = remember { mutableStateListOf<Float>().apply { repeat(28) { add(0f) } } }
     val txHistory = remember { mutableStateListOf<Float>().apply { repeat(28) { add(0f) } } }
+
+    var isCheckingIp by remember { mutableStateOf(false) }
+    var ipResult by remember { mutableStateOf<IpCheckResult?>(null) }
 
     LaunchedEffect(copiedFeedback) {
         if (copiedFeedback) {
             delay(1400L)
             copiedFeedback = false
         }
+    }
+
+    LaunchedEffect(isConnected) {
+        sessionRxBytes = 0L
+        sessionTxBytes = 0L
+        peakRxSpeed = 0L
     }
 
     LaunchedEffect(Unit) {
@@ -103,8 +135,13 @@ fun AnalysisScreen(
             delay(1000L)
             val nowRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
             val nowTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
-            rxSpeed = (nowRx - prevRx).coerceAtLeast(0L)
-            txSpeed = (nowTx - prevTx).coerceAtLeast(0L)
+            val dRx = (nowRx - prevRx).coerceAtLeast(0L)
+            val dTx = (nowTx - prevTx).coerceAtLeast(0L)
+            rxSpeed = dRx
+            txSpeed = dTx
+            if (dRx > peakRxSpeed) peakRxSpeed = dRx
+            sessionRxBytes += dRx
+            sessionTxBytes += dTx
             prevRx = nowRx
             prevTx = nowTx
 
@@ -125,6 +162,7 @@ fun AnalysisScreen(
     val txColor = MaterialTheme.colorScheme.secondary
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // График скорости
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -174,12 +212,12 @@ fun AnalysisScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(82.dp)
+                        .height(74.dp)
                 ) {
                     val maxVal = maxOf(
                         rxHistory.maxOrNull() ?: 1f,
@@ -213,7 +251,6 @@ fun AnalysisScreen(
                         return path
                     }
 
-                    // Тонкая сетка
                     drawLine(
                         color = rxColor.copy(alpha = 0.14f),
                         start = Offset(0f, bottomY),
@@ -256,7 +293,7 @@ fun AnalysisScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -269,15 +306,140 @@ fun AnalysisScreen(
                         idleColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "${if (isConnected) "Туннель активен" else "Отключено"} • Живых: $aliveCount/${nodes.size} • Лучший: ${bestPing?.let { "$it мс" } ?: "--"}",
+                        text = "${if (isConnected) "Активен" else "Отключён"} • Живых: $aliveCount/${nodes.size} • Лучший: ${bestPing?.let { "$it мс" } ?: "--"}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Bento Grid: Трафик сессии + Проверка внешнего IP
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Card(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.DataUsage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            "Сессия",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = formatBytesShort(sessionRxBytes + sessionTxBytes),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Пик: ${formatSpeed(peakRxSpeed)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Card(
+                modifier = Modifier
+                    .weight(1f)
+                    .bounceClick(enabled = !isCheckingIp, scaleDown = 0.96f) {
+                        scope.launch {
+                            isCheckingIp = true
+                            ipResult = fetchPublicIpInfo()
+                            isCheckingIp = false
+                        }
+                    },
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (ipResult?.isError == true) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                    }
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.Public,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                "Внешний IP",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (isCheckingIp) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    AnimatedContent(
+                        targetState = ipResult,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                        label = "ipCardState"
+                    ) { res ->
+                        Column {
+                            Text(
+                                text = when {
+                                    isCheckingIp -> "Проверка..."
+                                    res == null -> "Нажми, чтобы проверить"
+                                    else -> res.ip
+                                },
+                                style = if (res != null && !res.isError) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = when {
+                                    res == null -> "Узнать страну и задержку"
+                                    res.isError -> res.subtitle
+                                    else -> "${res.subtitle} • ${res.latencyMs} мс"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -404,10 +566,59 @@ fun AnalysisScreen(
     }
 }
 
+private suspend fun fetchPublicIpInfo(): IpCheckResult = withContext(Dispatchers.IO) {
+    val start = System.currentTimeMillis()
+    runCatching {
+        val conn = (URL("https://ipwho.is/").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 6000
+            readTimeout = 6000
+            setRequestProperty("User-Agent", "VoltVector")
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val elapsed = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+        val json = JSONObject(body)
+        val ip = json.optString("ip")
+        val country = json.optString("country_code").ifBlank { json.optString("country") }
+        val city = json.optString("city")
+        val loc = listOf(country, city).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "OK" }
+        if (ip.isBlank()) error("Пустой ответ")
+        IpCheckResult(ip = ip, subtitle = loc, latencyMs = elapsed)
+    }.getOrElse {
+        runCatching {
+            val conn = (URL("https://api.ipify.org?format=json").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("User-Agent", "VoltVector")
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val elapsed = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+            val ip = JSONObject(body).optString("ip")
+            if (ip.isBlank()) error("Пустой ответ")
+            IpCheckResult(ip = ip, subtitle = "IP получен", latencyMs = elapsed)
+        }.getOrElse { err ->
+            IpCheckResult(
+                ip = "Нет ответа",
+                subtitle = err.localizedMessage?.take(36) ?: "Ошибка сети",
+                latencyMs = -1,
+                isError = true
+            )
+        }
+    }
+}
+
 private fun formatSpeed(bytesPerSec: Long): String {
     return when {
         bytesPerSec >= 1024 * 1024 -> String.format(Locale.US, "%.2f МБ/с", bytesPerSec / (1024.0 * 1024.0))
         bytesPerSec >= 1024 -> String.format(Locale.US, "%.1f КБ/с", bytesPerSec / 1024.0)
         else -> "$bytesPerSec Б/с"
+    }
+}
+
+private fun formatBytesShort(bytes: Long): String {
+    return when {
+        bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f ГБ", bytes / (1024.0 * 1024.0 * 1024.0))
+        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.US, "%.0f КБ", bytes / 1024.0)
+        else -> "$bytes Б"
     }
 }

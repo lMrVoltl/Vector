@@ -2,6 +2,7 @@ package com.voltage.vector.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -9,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -44,6 +48,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,6 +79,7 @@ fun SubscriptionsScreen(
     onAddSubscriptionUrl: (url: String, name: String) -> Unit,
     onAddRawLinks: (raw: String, name: String) -> Unit,
     onRefreshSubscription: (SubscriptionItem) -> Unit,
+    onRefreshAll: () -> Unit,
     onToggleSubscription: (SubscriptionItem, Boolean) -> Unit,
     onDeleteSubscription: (SubscriptionItem) -> Unit,
     onPingAll: () -> Unit,
@@ -82,37 +88,86 @@ fun SubscriptionsScreen(
     onOpenAddDialog: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    val enabledSubIds = subscriptions.filter { it.enabledInPool }.map { it.id }.toSet()
+    val poolNodes = nodes.filter { it.subscriptionId in enabledSubIds }
+    val aliveCount = poolNodes.count { it.pingMs > 0 }
+    val bestPing = poolNodes.mapNotNull { it.pingMs.takeIf { p -> p > 0 } }.minOrNull()
+    val hasHttpSubs = subscriptions.any { it.url.startsWith("http") }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Сводная Bento-карточка пула
+        AnimatedVisibility(
+            visible = subscriptions.isNotEmpty(),
+            enter = expandVertically(vectorSpring()) + fadeIn(tween(200)),
+            exit = shrinkVertically(vectorSpring()) + fadeOut(tween(150))
+        ) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 6.dp),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PoolStatCell("Подписки", "${enabledSubIds.size}/${subscriptions.size}")
+                    PoolStatCell("Узлы в пуле", "${poolNodes.size}")
+                    PoolStatCell("Живых", "$aliveCount")
+                    PoolStatCell("Лучший", bestPing?.let { "$it мс" } ?: "--")
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
+                .padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilledTonalButton(
                 onClick = onOpenAddDialog,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(18.dp)
+                shape = RoundedCornerShape(18.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Добавить")
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Добавить", maxLines = 1)
+            }
+
+            if (hasHttpSubs) {
+                OutlinedButton(
+                    onClick = onRefreshAll,
+                    enabled = !isLoading,
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Rounded.Sync, contentDescription = "Обновить все", modifier = Modifier.size(18.dp))
+                }
             }
 
             OutlinedButton(
                 onClick = onPingAll,
                 enabled = nodes.isNotEmpty() && !isPinging,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(18.dp)
+                shape = RoundedCornerShape(18.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 if (isPinging) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
                 } else {
                     Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (isPinging) "Пингуем..." else "Пинг всех")
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(if (isPinging) "Пинг..." else "Пинг всех", maxLines = 1)
             }
         }
 
@@ -199,12 +254,15 @@ fun SubscriptionsScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 84.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(subscriptions, key = { it.id }) { sub ->
                     val subNodes = nodes.filter { it.subscriptionId == sub.id }
-                    val bestPing = subNodes.mapNotNull { it.pingMs.takeIf { p -> p > 0 } }.minOrNull()
+                    val subBestPing = subNodes.mapNotNull { it.pingMs.takeIf { p -> p > 0 } }.minOrNull()
+                    val protocolCounts = remember(subNodes) {
+                        subNodes.groupingBy { it.protocol.uppercase() }.eachCount()
+                    }
 
                     Card(
                         modifier = Modifier
@@ -215,7 +273,11 @@ fun SubscriptionsScreen(
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        border = BorderStroke(
+                            1.dp,
+                            if (sub.enabledInPool) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                        )
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(
@@ -234,11 +296,13 @@ fun SubscriptionsScreen(
                                     Text(
                                         text = buildString {
                                             append("${subNodes.size} узлов")
-                                            if (bestPing != null) append(" • лучший $bestPing мс")
-                                            if (sub.url == "manual") append(" • ручной импорт")
+                                            if (subBestPing != null) append(" • лучший $subBestPing мс")
+                                            append(" • ${formatRelativeTime(sub.updatedAt)}")
                                         },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
@@ -248,11 +312,39 @@ fun SubscriptionsScreen(
                                 )
                             }
 
+                            if (protocolCounts.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    protocolCounts.entries.sortedByDescending { it.value }.forEach { (proto, count) ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                        ) {
+                                            Text(
+                                                text = "$proto: $count",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             if (sub.totalBytes > 0 && sub.usedBytes >= 0) {
                                 Spacer(modifier = Modifier.height(10.dp))
-                                val ratio = (sub.usedBytes.toFloat() / sub.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                val targetRatio = (sub.usedBytes.toFloat() / sub.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                val animatedRatio by animateFloatAsState(
+                                    targetValue = targetRatio,
+                                    animationSpec = vectorSpring(),
+                                    label = "subTrafficRatio"
+                                )
                                 LinearProgressIndicator(
-                                    progress = { ratio },
+                                    progress = { animatedRatio },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
@@ -265,7 +357,7 @@ fun SubscriptionsScreen(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End
@@ -348,6 +440,33 @@ fun SubscriptionsScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun PoolStatCell(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+        )
+    }
+}
+
+private fun formatRelativeTime(timestampMs: Long): String {
+    val diffSec = ((System.currentTimeMillis() - timestampMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60 -> "только что"
+        diffSec < 3600 -> "${diffSec / 60} мин назад"
+        diffSec < 86400 -> "${diffSec / 3600} ч назад"
+        else -> "${diffSec / 86400} д назад"
     }
 }
 

@@ -38,6 +38,7 @@ class VectorVpnService : VpnService() {
         const val ACTION_LOG = "com.voltage.vector.action.LOG"
 
         const val EXTRA_IS_RUNNING = "extra_is_running"
+        const val EXTRA_CONNECTED_SINCE = "extra_connected_since"
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_NODE_NAME = "extra_node_name"
         const val EXTRA_BYEDPI_ARGS = "extra_byedpi_args"
@@ -769,14 +770,17 @@ class VectorVpnService : VpnService() {
 
     @Suppress("DEPRECATION")
     private fun notifyState(running: Boolean) {
+        val connectedSince = if (running) System.currentTimeMillis() else 0L
         getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
             .edit()
             .putBoolean(EXTRA_IS_RUNNING, running)
+            .putLong(EXTRA_CONNECTED_SINCE, connectedSince)
             .commit()
 
         sendBroadcast(Intent(ACTION_STATE_CHANGED).apply {
             setPackage(packageName)
             putExtra(EXTRA_IS_RUNNING, running)
+            putExtra(EXTRA_CONNECTED_SINCE, connectedSince)
         })
     }
 
@@ -808,11 +812,24 @@ class VectorVpnService : VpnService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, VectorVpnService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Volt Vector")
             .setContentText(statusText)
             .setSmallIcon(R.drawable.ic_vector_tile)
             .setContentIntent(openIntent)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    "Отключить",
+                    stopIntent
+                ).build()
+            )
             .setOngoing(true)
             .build()
     }

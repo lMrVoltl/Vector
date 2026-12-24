@@ -193,6 +193,27 @@ fun SettingsScreen(
                         onUpdateSettings(settings.copy(pingIntervalSec = next))
                     }
                 )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp)
+                SettingsClickRow(
+                    icon = Icons.Rounded.NetworkCheck,
+                    iconTint = Color(0xFF0077B6),
+                    iconBg = Color(0x220077B6),
+                    title = "URL проверки доступности",
+                    subtitle = when {
+                        settings.testUrl.contains("cloudflare") -> "Cloudflare (cp.cloudflare.com)"
+                        settings.testUrl.contains("apple") -> "Apple (captive.apple.com)"
+                        else -> "Google (gstatic.com/generate_204)"
+                    },
+                    onClick = {
+                        val urls = listOf(
+                            "https://www.gstatic.com/generate_204",
+                            "https://cp.cloudflare.com/generate_204",
+                            "http://captive.apple.com/hotspot-detect.html"
+                        )
+                        val idx = urls.indexOf(settings.testUrl).takeIf { it >= 0 } ?: 0
+                        onUpdateSettings(settings.copy(testUrl = urls[(idx + 1) % urls.size]))
+                    }
+                )
             }
         }
 
@@ -211,12 +232,12 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Tune,
                     iconTint = Color(0xFF457B9D),
                     iconBg = Color(0x22457B9D),
-                    title = "Стек TUN и MTU",
-                    subtitle = "Стек: ${settings.tunStack} • MTU: ${settings.mtu}",
+                    title = "MTU интерфейса TUN",
+                    subtitle = "${settings.mtu} байт (нажми для смены)",
                     onClick = {
-                        val stacks = listOf("mixed", "system", "gvisor")
-                        val nextStack = stacks[(stacks.indexOf(settings.tunStack) + 1) % stacks.size]
-                        onUpdateSettings(settings.copy(tunStack = nextStack))
+                        val options = listOf(1280, 1400, 1420, 1450, 1500)
+                        val idx = options.indexOf(settings.mtu).takeIf { it >= 0 } ?: options.lastIndex
+                        onUpdateSettings(settings.copy(mtu = options[(idx + 1) % options.size]))
                     }
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp)
@@ -224,9 +245,19 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Bolt,
                     iconTint = Color(0xFF00B4D8),
                     iconBg = Color(0x2200B4D8),
-                    title = "DNS-сервер",
+                    title = "DNS-сервер (DoH по :443)",
                     subtitle = settings.dnsServer,
                     onClick = { showDnsDialog = true }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp)
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Tune,
+                    iconTint = Color(0xFF0096C7),
+                    iconBg = Color(0x220096C7),
+                    title = "Маршрутизация IPv6",
+                    subtitle = "Включать IPv6 на TUN (выкл. рекомендуется для РФ-сетей)",
+                    checked = settings.enableIpv6,
+                    onCheckedChange = { onUpdateSettings(settings.copy(enableIpv6 = it)) }
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp)
                 SettingsSwitchRow(
@@ -237,6 +268,23 @@ fun SettingsScreen(
                     subtitle = "Не направлять роутер и локальные IP в туннель",
                     checked = settings.bypassLan,
                     onCheckedChange = { onUpdateSettings(settings.copy(bypassLan = it)) }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp)
+                SettingsClickRow(
+                    icon = Icons.Rounded.Security,
+                    iconTint = Color(0xFF2A9D8F),
+                    iconBg = Color(0x222A9D8F),
+                    title = "Обновить кеш сертификатов TLS",
+                    subtitle = "Пересоздать android_ca_bundle.pem из системы",
+                    onClick = {
+                        val f = File(context.filesDir, "android_ca_bundle.pem")
+                        val deleted = runCatching { if (f.exists()) f.delete() else false }.getOrDefault(false)
+                        VectorLogger.info(
+                            "Settings",
+                            if (deleted) "Кеш CA сброшен — пересоздастся при следующем подключении"
+                            else "Кеш CA будет создан при подключении"
+                        )
+                    }
                 )
             }
         }

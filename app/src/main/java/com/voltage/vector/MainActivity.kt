@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -14,15 +15,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -47,10 +51,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AltRoute
 import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -58,15 +68,19 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,8 +124,10 @@ import com.voltage.vector.ui.screens.SubscriptionsScreen
 import com.voltage.vector.ui.theme.VoltVectorTheme
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 private data class NavTab(val label: String, val icon: ImageVector)
@@ -122,6 +138,8 @@ class MainActivity : ComponentActivity() {
 
     private var isConnected by mutableStateOf(false)
     private var isConnecting by mutableStateOf(false)
+    private var connectedSinceMs by mutableLongStateOf(0L)
+    private var needsReconnect by mutableStateOf(false)
     private var settings by mutableStateOf(AppSettings())
     private var subscriptions by mutableStateOf<List<SubscriptionItem>>(emptyList())
     private var nodes by mutableStateOf<List<ServerNode>>(emptyList())
@@ -145,9 +163,17 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 VectorVpnService.ACTION_STATE_CHANGED -> {
-                    isConnected = intent.getBooleanExtra(VectorVpnService.EXTRA_IS_RUNNING, false)
+                    val running = intent.getBooleanExtra(VectorVpnService.EXTRA_IS_RUNNING, false)
+                    val since = intent.getLongExtra(VectorVpnService.EXTRA_CONNECTED_SINCE, 0L)
+                    isConnected = running
+                    connectedSinceMs = if (running) {
+                        if (since > 0L) since else System.currentTimeMillis()
+                    } else {
+                        0L
+                    }
                     isConnecting = false
-                    VectorLogger.info("VPN", if (isConnected) "Туннель запущен" else "Туннель остановлен")
+                    needsReconnect = false
+                    VectorLogger.info("VPN", if (running) "Туннель запущен" else "Туннель остановлен")
                 }
                 VectorVpnService.ACTION_LOG -> {
                     val level = intent.getStringExtra(VectorVpnService.EXTRA_LOG_LEVEL) ?: "INFO"
@@ -180,8 +206,13 @@ class MainActivity : ComponentActivity() {
         nodes = loadedNodes
         VectorLogger.info("App", "Volt Vector запущен • подписок: ${loadedSubs.size}, узлов: ${loadedNodes.size}")
 
-        isConnected = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
-            .getBoolean(VectorVpnService.EXTRA_IS_RUNNING, false)
+        val statePrefs = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
+        isConnected = statePrefs.getBoolean(VectorVpnService.EXTRA_IS_RUNNING, false)
+        connectedSinceMs = if (isConnected) {
+            statePrefs.getLong(VectorVpnService.EXTRA_CONNECTED_SINCE, 0L)
+        } else {
+            0L
+        }
 
         val filter = IntentFilter().apply {
             addAction(VectorVpnService.ACTION_STATE_CHANGED)
@@ -208,10 +239,25 @@ class MainActivity : ComponentActivity() {
                 VoltVectorApp(
                     isConnected = isConnected,
                     isConnecting = isConnecting,
+                    connectedSinceMs = connectedSinceMs,
+                    needsReconnect = needsReconnect,
                     settings = settings,
                     subscriptions = subscriptions,
                     nodes = nodes,
                     onUpdateSettings = { updated ->
+                        val routingChanged = updated.routingMode != settings.routingMode ||
+                            updated.selectedNodeId != settings.selectedNodeId ||
+                            updated.dnsServer != settings.dnsServer ||
+                            updated.mtu != settings.mtu ||
+                            updated.enableIpv6 != settings.enableIpv6 ||
+                            updated.splitAppMode != settings.splitAppMode ||
+                            updated.selectedAppPackages != settings.selectedAppPackages ||
+                            updated.domainRules != settings.domainRules ||
+                            updated.autoRuleSets != settings.autoRuleSets ||
+                            updated.byeDpiArgs != settings.byeDpiArgs
+                        if (isConnected && routingChanged) {
+                            needsReconnect = true
+                        }
                         settings = updated
                         repo.saveSettings(updated)
                     },
@@ -220,7 +266,15 @@ class MainActivity : ComponentActivity() {
                         nodes = newNodes
                         repo.saveSubscriptionsAndNodes(newSubs, newNodes)
                     },
-                    onToggleConnection = { toggleConnection() }
+                    onToggleConnection = { toggleConnection() },
+                    onReconnect = {
+                        val prepareIntent = VpnService.prepare(this)
+                        if (prepareIntent != null) {
+                            vpnPermissionLauncher.launch(prepareIntent)
+                        } else {
+                            startVpnService()
+                        }
+                    }
                 )
             }
         }
@@ -229,10 +283,19 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onResume() {
         super.onResume()
-        val running = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
-            .getBoolean(VectorVpnService.EXTRA_IS_RUNNING, false)
+        val statePrefs = getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
+        val running = statePrefs.getBoolean(VectorVpnService.EXTRA_IS_RUNNING, false)
         isConnected = running
-        if (running) isConnecting = false
+        connectedSinceMs = if (running) {
+            statePrefs.getLong(VectorVpnService.EXTRA_CONNECTED_SINCE, 0L)
+        } else {
+            0L
+        }
+        if (running) {
+            isConnecting = false
+        } else {
+            needsReconnect = false
+        }
     }
 
     override fun onDestroy() {
@@ -255,6 +318,7 @@ class MainActivity : ComponentActivity() {
     private fun toggleConnection() {
         if (isConnected || isConnecting) {
             isConnecting = false
+            needsReconnect = false
             startService(Intent(this, VectorVpnService::class.java).apply {
                 action = VectorVpnService.ACTION_STOP
             })
@@ -270,6 +334,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startVpnService() {
         isConnecting = true
+        needsReconnect = false
         val enabledSubIds = subscriptions.filter { it.enabledInPool }.map { it.id }.toSet()
         val activePoolNodes = nodes.filter { it.subscriptionId in enabledSubIds && it.enabledInPool }
 
@@ -339,12 +404,15 @@ class MainActivity : ComponentActivity() {
 private fun VoltVectorApp(
     isConnected: Boolean,
     isConnecting: Boolean,
+    connectedSinceMs: Long,
+    needsReconnect: Boolean,
     settings: AppSettings,
     subscriptions: List<SubscriptionItem>,
     nodes: List<ServerNode>,
     onUpdateSettings: (AppSettings) -> Unit,
     onUpdateData: (List<SubscriptionItem>, List<ServerNode>) -> Unit,
-    onToggleConnection: () -> Unit
+    onToggleConnection: () -> Unit,
+    onReconnect: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -440,11 +508,14 @@ private fun VoltVectorApp(
                     0 -> HomeScreen(
                         isConnected = isConnected,
                         isConnecting = isConnecting,
+                        connectedSinceMs = connectedSinceMs,
+                        needsReconnect = needsReconnect,
                         settings = settings,
                         subscriptions = subscriptions,
                         nodes = nodes,
                         onUpdateSettings = onUpdateSettings,
-                        onToggleConnection = onToggleConnection
+                        onToggleConnection = onToggleConnection,
+                        onReconnect = onReconnect
                     )
                     1 -> SubscriptionsScreen(
                         subscriptions = subscriptions,
@@ -519,6 +590,54 @@ private fun VoltVectorApp(
                                 isSubLoading = false
                             }
                         },
+                        onRefreshAll = {
+                            scope.launch {
+                                val httpSubs = subscriptions.filter { it.url.startsWith("http") }
+                                if (httpSubs.isEmpty()) {
+                                    subStatus = "Нет HTTP-подписок для обновления"
+                                    return@launch
+                                }
+                                isSubLoading = true
+                                var updatedSubs = subscriptions
+                                var updatedNodes = nodes
+                                var okCount = 0
+                                var failCount = 0
+                                httpSubs.forEachIndexed { idx, sub ->
+                                    subStatus = "Обновляем ${sub.name} (${idx + 1}/${httpSubs.size})..."
+                                    runCatching {
+                                        SubscriptionParser.fetchFromUrl(
+                                            url = sub.url,
+                                            customName = sub.name,
+                                            sendHwid = settings.sendHwid,
+                                            hwid = settings.hwid
+                                        )
+                                    }.onSuccess { res ->
+                                        val newSub = res.subscription.copy(
+                                            id = sub.id,
+                                            enabledInPool = sub.enabledInPool
+                                        )
+                                        val newNodesForSub = res.nodes.map { it.copy(subscriptionId = sub.id) }
+                                        updatedSubs = updatedSubs.map { if (it.id == sub.id) newSub else it }
+                                        updatedNodes = updatedNodes.filterNot { it.subscriptionId == sub.id } + newNodesForSub
+                                        okCount++
+                                    }.onFailure { err ->
+                                        failCount++
+                                        VectorLogger.warn(
+                                            "SubParser",
+                                            "Ошибка обновления ${sub.name}: ${err.localizedMessage}"
+                                        )
+                                    }
+                                }
+                                onUpdateData(updatedSubs, updatedNodes)
+                                subStatus = if (failCount == 0) {
+                                    "Обновлено подписок: $okCount"
+                                } else {
+                                    "Обновлено: $okCount, ошибок: $failCount"
+                                }
+                                VectorLogger.info("SubParser", "Массовое обновление: успешно $okCount, ошибок $failCount")
+                                isSubLoading = false
+                            }
+                        },
                         onToggleSubscription = { sub, enabled ->
                             val newSubs = subscriptions.map {
                                 if (it.id == sub.id) it.copy(enabledInPool = enabled) else it
@@ -572,32 +691,86 @@ private fun VoltVectorApp(
 private fun HomeScreen(
     isConnected: Boolean,
     isConnecting: Boolean,
+    connectedSinceMs: Long,
+    needsReconnect: Boolean,
     settings: AppSettings,
     subscriptions: List<SubscriptionItem>,
     nodes: List<ServerNode>,
     onUpdateSettings: (AppSettings) -> Unit,
-    onToggleConnection: () -> Unit
+    onToggleConnection: () -> Unit,
+    onReconnect: () -> Unit
 ) {
     val enabledSubIds = subscriptions.filter { it.enabledInPool }.map { it.id }.toSet()
     val activePoolNodes = nodes.filter { it.subscriptionId in enabledSubIds && it.enabledInPool }
     val bestPing = activePoolNodes.mapNotNull { it.pingMs.takeIf { p -> p > 0 } }.minOrNull() ?: -1
 
-    val arcItems = remember(activePoolNodes, bestPing) {
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    var elapsedSeconds by remember { mutableLongStateOf(0L) }
+    var rxBytesPerSec by remember { mutableLongStateOf(0L) }
+    var txBytesPerSec by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(isConnected, connectedSinceMs) {
+        if (!isConnected) {
+            elapsedSeconds = 0L
+            rxBytesPerSec = 0L
+            txBytesPerSec = 0L
+            return@LaunchedEffect
+        }
+        val originMs = if (connectedSinceMs > 0L) connectedSinceMs else System.currentTimeMillis()
+        var prevRx = TrafficStats.getTotalRxBytes()
+        var prevTx = TrafficStats.getTotalTxBytes()
+        var prevTime = System.currentTimeMillis()
+        elapsedSeconds = ((prevTime - originMs) / 1000L).coerceAtLeast(0L)
+        while (true) {
+            delay(1000L)
+            val now = System.currentTimeMillis()
+            elapsedSeconds = ((now - originMs) / 1000L).coerceAtLeast(0L)
+            val curRx = TrafficStats.getTotalRxBytes()
+            val curTx = TrafficStats.getTotalTxBytes()
+            val dtMs = (now - prevTime).coerceAtLeast(250L)
+            if (prevRx >= 0L && curRx >= prevRx) {
+                rxBytesPerSec = ((curRx - prevRx) * 1000L) / dtMs
+            }
+            if (prevTx >= 0L && curTx >= prevTx) {
+                txBytesPerSec = ((curTx - prevTx) * 1000L) / dtMs
+            }
+            prevRx = curRx
+            prevTx = curTx
+            prevTime = now
+        }
+    }
+
+    val arcItems = remember(activePoolNodes, bestPing, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.getDefault())
+        val filteredNodes = if (q.isEmpty()) {
+            activePoolNodes
+        } else {
+            activePoolNodes.filter { node ->
+                node.name.lowercase(Locale.getDefault()).contains(q) ||
+                    node.subscriptionName.lowercase(Locale.getDefault()).contains(q) ||
+                    node.protocol.lowercase(Locale.getDefault()).contains(q) ||
+                    node.host.lowercase(Locale.getDefault()).contains(q)
+            }
+        }
         buildList {
-            add(
-                ArcServerItem(
-                    id = "AUTO_BEST",
-                    title = "Авто-выбор (быстрейший)",
-                    subtitle = if (activePoolNodes.isEmpty()) {
-                        "Добавь подписки во вкладке «Подписки»"
-                    } else {
-                        "Объединённый пул • ${activePoolNodes.size} узлов"
-                    },
-                    pingMs = bestPing,
-                    isAuto = true
+            if (q.isEmpty()) {
+                add(
+                    ArcServerItem(
+                        id = "AUTO_BEST",
+                        title = "Авто-выбор (быстрейший)",
+                        subtitle = if (activePoolNodes.isEmpty()) {
+                            "Добавь подписки во вкладке «Подписки»"
+                        } else {
+                            "Объединённый пул • ${activePoolNodes.size} узлов"
+                        },
+                        pingMs = bestPing,
+                        isAuto = true
+                    )
                 )
-            )
-            activePoolNodes.forEach { node ->
+            }
+            filteredNodes.forEach { node ->
                 add(
                     ArcServerItem(
                         id = node.id,
@@ -709,10 +882,10 @@ private fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
         Box(
-            modifier = Modifier.size(188.dp),
+            modifier = Modifier.size(168.dp),
             contentAlignment = Alignment.Center
         ) {
             PulsingHaloRing(
@@ -723,11 +896,11 @@ private fun HomeScreen(
             )
             Box(
                 modifier = Modifier
-                    .size(136.dp)
+                    .size(122.dp)
                     .scale(buttonScale)
                     .clip(CircleShape)
                     .background(buttonColor.copy(alpha = 0.2f))
-                    .padding(12.dp)
+                    .padding(11.dp)
                     .clip(CircleShape)
                     .background(buttonColor)
                     .bounceClick(haptic = settings.hapticsEnabled, scaleDown = 0.91f) {
@@ -739,7 +912,7 @@ private fun HomeScreen(
                     imageVector = Icons.Rounded.PowerSettingsNew,
                     contentDescription = "Подключить",
                     tint = iconColor,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(44.dp)
                 )
             }
         }
@@ -771,7 +944,7 @@ private fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(3.dp))
 
         AnimatedContent(
             targetState = settings.routingMode.hint,
@@ -787,7 +960,103 @@ private fun HomeScreen(
             )
         }
 
-        if (bestPing > 0) {
+        AnimatedVisibility(
+            visible = isConnected,
+            enter = expandVertically(vectorSpring()) + fadeIn(tween(200)),
+            exit = shrinkVertically(vectorSpring()) + fadeOut(tween(140))
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                modifier = Modifier.padding(top = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Timer,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = formatDuration(elapsedSeconds),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDownward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = formatSpeedBps(rxBytesPerSec),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = formatSpeedBps(txBytesPerSec),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isConnected && needsReconnect,
+            enter = expandVertically(vectorSpring()) + fadeIn(tween(200)),
+            exit = shrinkVertically(vectorSpring()) + fadeOut(tween(140))
+        ) {
+            FilledTonalButton(
+                onClick = onReconnect,
+                shape = RoundedCornerShape(16.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .height(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Переподключить для применения",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        if (!isConnected && bestPing > 0) {
             Spacer(modifier = Modifier.height(8.dp))
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -803,12 +1072,12 @@ private fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .padding(bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -819,80 +1088,173 @@ private fun HomeScreen(
                 fontWeight = FontWeight.Medium
             )
 
-            FilledTonalButton(
-                onClick = {
-                    val nextMode = if (settings.serverViewMode == ServerViewMode.ARC) {
-                        ServerViewMode.LIST
-                    } else {
-                        ServerViewMode.ARC
-                    }
-                    onUpdateSettings(settings.copy(serverViewMode = nextMode))
-                },
-                shape = RoundedCornerShape(16.dp),
-                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-                modifier = Modifier.height(36.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                AnimatedContent(
-                    targetState = settings.serverViewMode,
-                    transitionSpec = {
-                        (scaleIn(vectorSnappySpring()) + fadeIn(tween(150))) togetherWith
-                            (scaleOut(tween(110)) + fadeOut(tween(110)))
+                IconButton(
+                    onClick = {
+                        if (showSearch) {
+                            showSearch = false
+                            searchQuery = ""
+                        } else {
+                            showSearch = true
+                        }
                     },
-                    label = "viewToggleLabel"
-                ) { mode ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = if (mode == ServerViewMode.ARC) {
-                                Icons.Rounded.ViewList
-                            } else {
-                                Icons.Rounded.TrackChanges
-                            },
-                            contentDescription = "Сменить вид",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (mode == ServerViewMode.ARC) "Список" else "Дуга",
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = if (showSearch) "Закрыть поиск" else "Поиск серверов",
+                        tint = if (showSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        val nextMode = if (settings.serverViewMode == ServerViewMode.ARC) {
+                            ServerViewMode.LIST
+                        } else {
+                            ServerViewMode.ARC
+                        }
+                        onUpdateSettings(settings.copy(serverViewMode = nextMode))
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                    modifier = Modifier.height(36.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = settings.serverViewMode,
+                        transitionSpec = {
+                            (scaleIn(vectorSnappySpring()) + fadeIn(tween(150))) togetherWith
+                                (scaleOut(tween(110)) + fadeOut(tween(110)))
+                        },
+                        label = "viewToggleLabel"
+                    ) { mode ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (mode == ServerViewMode.ARC) {
+                                    Icons.Rounded.ViewList
+                                } else {
+                                    Icons.Rounded.TrackChanges
+                                },
+                                contentDescription = "Сменить вид",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (mode == ServerViewMode.ARC) "Список" else "Дуга",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
                 }
             }
         }
 
-        AnimatedContent(
-            targetState = settings.serverViewMode,
-            transitionSpec = {
-                (scaleIn(initialScale = 0.94f, animationSpec = spring(0.78f, 360f)) + fadeIn(tween(220))) togetherWith
-                    (scaleOut(targetScale = 0.96f, animationSpec = tween(160)) + fadeOut(tween(150)))
-            },
-            label = "serverViewToggle",
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(bottom = 10.dp)
-        ) { viewMode ->
-            if (viewMode == ServerViewMode.ARC) {
-                ServerArcCarousel(
-                    items = arcItems,
-                    selectedId = settings.selectedNodeId,
-                    hapticsEnabled = settings.hapticsEnabled,
-                    onSelect = { item ->
-                        onUpdateSettings(settings.copy(selectedNodeId = item.id))
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                ServerListCard(
-                    items = arcItems,
-                    selectedId = settings.selectedNodeId,
-                    hapticsEnabled = settings.hapticsEnabled,
-                    onSelect = { item ->
-                        onUpdateSettings(settings.copy(selectedNodeId = item.id))
-                    },
-                    modifier = Modifier.fillMaxSize()
+        AnimatedVisibility(
+            visible = showSearch,
+            enter = expandVertically(vectorSpring()) + fadeIn(tween(180)),
+            exit = shrinkVertically(vectorSpring()) + fadeOut(tween(130))
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Поиск по имени, протоколу или хосту") },
+                singleLine = true,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Очистить",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            )
+        }
+
+        if (arcItems.isEmpty() && searchQuery.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "По запросу «$searchQuery» узлы не найдены",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        } else {
+            AnimatedContent(
+                targetState = settings.serverViewMode,
+                transitionSpec = {
+                    (scaleIn(initialScale = 0.94f, animationSpec = spring(0.78f, 360f)) + fadeIn(tween(220))) togetherWith
+                        (scaleOut(targetScale = 0.96f, animationSpec = tween(160)) + fadeOut(tween(150)))
+                },
+                label = "serverViewToggle",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(bottom = 10.dp)
+            ) { viewMode ->
+                if (viewMode == ServerViewMode.ARC) {
+                    ServerArcCarousel(
+                        items = arcItems,
+                        selectedId = settings.selectedNodeId,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onSelect = { item ->
+                            onUpdateSettings(settings.copy(selectedNodeId = item.id))
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    ServerListCard(
+                        items = arcItems,
+                        selectedId = settings.selectedNodeId,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onSelect = { item ->
+                            onUpdateSettings(settings.copy(selectedNodeId = item.id))
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
         }
+    }
+}
+
+private fun formatDuration(totalSeconds: Long): String {
+    val h = totalSeconds / 3600L
+    val m = (totalSeconds % 3600L) / 60L
+    val s = totalSeconds % 60L
+    return if (h > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}
+
+private fun formatSpeedBps(bytesPerSec: Long): String {
+    return when {
+        bytesPerSec >= 1024L * 1024L -> String.format(Locale.US, "%.1f МБ/с", bytesPerSec / (1024f * 1024f))
+        bytesPerSec >= 1024L -> String.format(Locale.US, "%d КБ/с", bytesPerSec / 1024L)
+        else -> "$bytesPerSec Б/с"
     }
 }
