@@ -675,7 +675,9 @@ private fun VoltVectorApp(
                     )
                     3 -> AnalysisScreen(
                         isConnected = isConnected,
-                        nodes = nodes
+                        nodes = nodes,
+                        settings = settings,
+                        onUpdateSettings = onUpdateSettings
                     )
                     4 -> SettingsScreen(
                         settings = settings,

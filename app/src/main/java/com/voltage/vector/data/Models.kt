@@ -73,6 +73,25 @@ data class ServerNode(
     val enabledInPool: Boolean = true
 )
 
+data class ServiceCheckItem(
+    val id: String,
+    val name: String,
+    val url: String,
+    val isCustom: Boolean = false
+)
+
+val DEFAULT_CHECK_SERVICES = listOf(
+    ServiceCheckItem("chatgpt", "ChatGPT", "https://chatgpt.com/"),
+    ServiceCheckItem("claude", "Claude", "https://claude.ai/"),
+    ServiceCheckItem("gemini", "Gemini", "https://gemini.google.com/"),
+    ServiceCheckItem("antigravity", "Antigravity", "https://antigravity.google/"),
+    ServiceCheckItem("telegram", "Telegram", "https://t.me/"),
+    ServiceCheckItem("youtube", "YouTube", "https://www.youtube.com/"),
+    ServiceCheckItem("github", "GitHub", "https://github.com/"),
+    ServiceCheckItem("tiktok", "TikTok", "https://www.tiktok.com/"),
+    ServiceCheckItem("whatsapp", "WhatsApp", "https://web.whatsapp.com/")
+)
+
 data class AppSettings(
     val dynamicColor: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -94,5 +113,6 @@ data class AppSettings(
     val splitAppMode: SplitAppMode = SplitAppMode.BYPASS,
     val selectedAppPackages: Set<String> = emptySet(),
     val domainRules: List<DomainRule> = emptyList(),
-    val autoRuleSets: Set<String> = setOf("ru_direct", "youtube_byedpi")
+    val autoRuleSets: Set<String> = setOf("ru_direct", "youtube_byedpi"),
+    val customServices: List<ServiceCheckItem> = emptyList()
 )

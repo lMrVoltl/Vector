@@ -3,7 +3,7 @@
 Android-приложение (Kotlin + Jetpack Compose, Material 3 / Material You) под брендом VOLTAGE — маршрутизатор и агрегатор VPN-подписок.
 
 ## Архитектура и ключевые компоненты
-- **UI**: Jetpack Compose + Material 3 (Dynamic Color, Expressive motion), 5 вкладок (`Главная`, `Подписки`, `Маршруты`, `Анализ`, `Настройки`).
+- **UI**: Jetpack Compose + Material 3 (Dynamic Color, Expressive motion), 5 вкладок (`Главная`, `Подписки`, `Маршруты`, `Анализ`, `Настройки`). Во вкладке `Анализ` — настраиваемая карточка «Сервисы» (ChatGPT, Claude, Gemini, Antigravity, Telegram, YouTube, GitHub, TikTok, WhatsApp + добавление/удаление своих сервисов).
 - **Выбор сервера**: переключатель прямо на главном экране между инерционной дугой (`ServerArcCarousel.kt`) и списком (`ServerListCard.kt`), поиск серверов, живой таймер сессии и телеметрия скорости.
 - **Подписки**: `SubscriptionParser.kt` (поддержка VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, Base64, JSON, Clash YAML, заголовки `x-hwid` как в Happ).
 - **Сетевое ядро (процесс `:vpn`)**:

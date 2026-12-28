@@ -132,6 +132,25 @@ class VectorRepository(private val context: Context) {
                 )
             }
 
+            val svcArr = o.optJSONArray("customServices") ?: JSONArray()
+            val customServices = buildList {
+                for (i in 0 until svcArr.length()) {
+                    val s = svcArr.optJSONObject(i) ?: continue
+                    val name = s.optString("name").trim()
+                    val url = s.optString("url").trim()
+                    if (name.isNotBlank() && url.isNotBlank()) {
+                        add(
+                            ServiceCheckItem(
+                                id = s.optString("id", UUID.randomUUID().toString()),
+                                name = name,
+                                url = url,
+                                isCustom = true
+                            )
+                        )
+                    }
+                }
+            }
+
             AppSettings(
                 dynamicColor = o.optBoolean("dynamicColor", true),
                 themeMode = ThemeMode.entries.firstOrNull { it.key == o.optString("themeMode") }
@@ -166,7 +185,8 @@ class VectorRepository(private val context: Context) {
                     ?: SplitAppMode.BYPASS,
                 selectedAppPackages = selectedApps,
                 domainRules = domainRules,
-                autoRuleSets = autoRules
+                autoRuleSets = autoRules,
+                customServices = customServices
             )
         } catch (_: Exception) {
             AppSettings(hwid = generateDeviceHwid())
@@ -182,6 +202,15 @@ class VectorRepository(private val context: Context) {
                     put("id", r.id)
                     put("domain", r.domain)
                     put("action", r.action.key)
+                })
+            }
+        }
+        val svcArr = JSONArray().apply {
+            settings.customServices.forEach { s ->
+                put(JSONObject().apply {
+                    put("id", s.id)
+                    put("name", s.name)
+                    put("url", s.url)
                 })
             }
         }
@@ -208,6 +237,7 @@ class VectorRepository(private val context: Context) {
             put("selectedAppPackages", appsArr)
             put("domainRules", domArr)
             put("autoRuleSets", autoArr)
+            put("customServices", svcArr)
         }
         settingsFile.writeText(o.toString())
     }
