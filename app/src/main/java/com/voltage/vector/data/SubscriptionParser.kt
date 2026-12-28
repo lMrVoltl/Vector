@@ -35,14 +35,15 @@ object SubscriptionParser {
     ): ParsedSubscriptionResult = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
         val userAgents = listOf(
-            "Happ/2.4.0 (Android)",
+            "v2rayNG/1.9.16",
             "HiddifyNext/2.0.5 (android)",
-            "v2rayNG/1.9.16"
+            "Happ/2.4.0 (Android)"
         )
 
         var lastResponse: FetchResponse? = null
         var lastError: Exception? = null
         var bestResult: ParsedSubscriptionResult? = null
+        var bestIsJson = true
 
         for (ua in userAgents) {
             try {
@@ -54,6 +55,8 @@ object SubscriptionParser {
                     continue
                 }
 
+                val bodyTrim = res.body.trim()
+                val isJsonBody = bodyTrim.startsWith("{") || bodyTrim.startsWith("[")
                 val resolvedName = customName?.takeIf { it.isNotBlank() }
                     ?: decodeHeaderTitle(res.headerTitle)
                     ?: runCatching { URL(cleanUrl).host }.getOrNull()
@@ -77,15 +80,22 @@ object SubscriptionParser {
                         ),
                         nodes = nodes
                     )
-                    if (bestResult == null || candidate.nodes.size > bestResult.nodes.size) {
-                        bestResult = candidate
+                    val isBetter = when {
+                        bestResult == null -> true
+                        !isJsonBody && bestIsJson && candidate.nodes.size >= bestResult.nodes.size -> true
+                        isJsonBody && !bestIsJson -> candidate.nodes.size > bestResult.nodes.size * 2
+                        else -> candidate.nodes.size > bestResult.nodes.size
                     }
-                    // Если UA вернул меньше 15 узлов — проверяем остальные UA (некоторые провайдеры режут список под конкретный клиент)
-                    if (candidate.nodes.size >= 15) {
+                    if (isBetter) {
+                        bestResult = candidate
+                        bestIsJson = isJsonBody
+                    }
+                    // Чистый список ссылок с >= 15 узлами берём сразу, не запрашивая тяжёлые JSON-балансировщики
+                    if (!isJsonBody && candidate.nodes.size >= 15) {
                         return@withContext candidate
                     }
                 } else {
-                    val preview = res.body.trim().take(120).replace("\n", " ")
+                    val preview = bodyTrim.take(120).replace("\n", " ")
                     VectorLogger.warn("SubParser", "0 узлов ($ua). Ответ: $preview")
                 }
             } catch (e: Exception) {
@@ -165,7 +175,7 @@ object SubscriptionParser {
 
         val directLinks = nonCommentLines.mapIndexedNotNull { idx, line ->
             if (isSupportedScheme(line)) parseSingleUri(line, subId, subName, idx + 1) else null
-        }
+        }.distinctBy { it.rawUri.substringBefore("#").trim() }
         if (directLinks.isNotEmpty()) return directLinks
 
         // 4. Декодируем Base64 из тела (склеиваем некомментированные строки)
@@ -181,6 +191,7 @@ object SubscriptionParser {
             .map { it.trim() }
             .filter { isSupportedScheme(it) }
             .mapIndexedNotNull { idx, line -> parseSingleUri(line, subId, subName, idx + 1) }
+            .distinctBy { it.rawUri.substringBefore("#").trim() }
             .toList()
     }
 
@@ -198,12 +209,26 @@ object SubscriptionParser {
     private fun parseJsonConfig(jsonText: String, subId: String, subName: String): List<ServerNode> {
         val result = mutableListOf<ServerNode>()
         val supportedTypes = setOf("vless", "vmess", "trojan", "shadowsocks", "ss", "hysteria2", "hy2", "tuic")
-        val genericTags = setOf(
+        val internalTags = setOf(
             "proxy", "outbound", "main", "default", "direct", "block", "freedom", "blackhole",
-            "vless", "vmess", "trojan", "shadowsocks", "ss", "hysteria2", "hy2", "tuic", "out"
+            "bypass", "bridge", "relay", "fragment", "balancer", "dns", "dns-out", "socks",
+            "http", "bsl", "vless", "vmess", "trojan", "shadowsocks", "ss", "hysteria2", "hy2",
+            "tuic", "out", "in", "api", "metrics"
         )
         val seenKeys = mutableSetOf<String>()
         var duplicateCount = 0
+        var internalSkipped = 0
+
+        fun isInternalTag(rawTag: String): Boolean {
+            val l = rawTag.trim().lowercase()
+            return l in internalTags ||
+                l.startsWith("cas-") ||
+                l.startsWith("bridge") ||
+                l.startsWith("bypass") ||
+                l.startsWith("relay-") ||
+                l.startsWith("frag") ||
+                l.startsWith("dns")
+        }
 
         fun buildOutboundKey(obj: JSONObject, rawType: String, server: String, port: Int): String {
             val settings = obj.optJSONObject("settings")
@@ -231,9 +256,15 @@ object SubscriptionParser {
             return "$rawType|${server.lowercase()}|$port|$auth|$network|$sni|$pathOrSvc"
         }
 
-        fun extractOutbound(obj: JSONObject, parentName: String?, fallbackIndex: Int, isFromBalancer: Boolean) {
+        fun extractOutbound(obj: JSONObject, parentName: String?, fallbackIndex: Int) {
             val rawType = (obj.optString("type").ifBlank { obj.optString("protocol") }).lowercase()
             if (rawType !in supportedTypes) return
+
+            val ownTag = obj.optString("tag").ifBlank { obj.optString("remarks") }.trim()
+            if (parentName.isNullOrBlank() && isInternalTag(ownTag)) {
+                internalSkipped++
+                return
+            }
 
             val displayType = when (rawType) {
                 "ss" -> "SHADOWSOCKS"
@@ -260,19 +291,9 @@ object SubscriptionParser {
                 return
             }
 
-            val ownTag = obj.optString("tag").ifBlank { obj.optString("remarks") }.trim()
-            val ownTagClean = ownTag.takeIf {
-                it.isNotBlank() &&
-                    it.lowercase() !in genericTags &&
-                    !it.lowercase().startsWith("node_") &&
-                    !it.lowercase().startsWith("proxy-") &&
-                    !it.lowercase().startsWith("proxy_")
-            }
-
             val tag = when {
-                !isFromBalancer && !parentName.isNullOrBlank() -> parentName
-                ownTagClean != null -> ownTagClean
-                !parentName.isNullOrBlank() -> "$parentName ($server)"
+                !parentName.isNullOrBlank() -> parentName
+                ownTag.isNotBlank() && !isInternalTag(ownTag) && !ownTag.lowercase().startsWith("node_") -> ownTag
                 else -> "$displayType #${fallbackIndex + 1} ($server)"
             }
 
@@ -293,10 +314,6 @@ object SubscriptionParser {
         try {
             if (jsonText.startsWith("[")) {
                 val arr = JSONArray(jsonText)
-                val singleProfiles = mutableListOf<Triple<String?, JSONObject, Int>>()
-                val multiProfiles = mutableListOf<Triple<String?, List<JSONObject>, Int>>()
-                val directOutbounds = mutableListOf<Pair<JSONObject, Int>>()
-
                 for (i in 0 until arr.length()) {
                     val elem = arr.optJSONObject(i) ?: continue
                     val nestedOutbounds = elem.optJSONArray("outbounds")
@@ -309,41 +326,40 @@ object SubscriptionParser {
                             for (j in 0 until nestedOutbounds.length()) {
                                 val ob = nestedOutbounds.optJSONObject(j) ?: continue
                                 val rawType = (ob.optString("type").ifBlank { ob.optString("protocol") }).lowercase()
-                                if (rawType in supportedTypes) add(ob)
+                                if (rawType !in supportedTypes) continue
+                                val obTag = ob.optString("tag").trim()
+                                // Пропускаем служебные прокси-узлы цепочек (bypass/bridge/cas-*/bsl)
+                                if (isInternalTag(obTag) && obTag.lowercase() != "proxy" && obTag.lowercase() != "main" && obTag.lowercase() != "default" && obTag.lowercase() != "out") {
+                                    internalSkipped++
+                                    continue
+                                }
+                                add(ob)
                             }
                         }
-                        if (proxyObjs.size == 1) {
-                            singleProfiles.add(Triple(profileName, proxyObjs.first(), i))
-                        } else if (proxyObjs.size > 1) {
-                            multiProfiles.add(Triple(profileName, proxyObjs, i))
+                        // Берём только 1 основной outbound на профиль (не распаковываем балансировщики «Автовыбор» в десятки IP-клонов)
+                        val primary = proxyObjs.firstOrNull { ob ->
+                            val t = ob.optString("tag").lowercase()
+                            t == "proxy" || t == "main" || t == "default" || t == "out"
+                        } ?: proxyObjs.firstOrNull()
+                        if (primary != null && profileName != null) {
+                            extractOutbound(primary, profileName, i)
                         }
                     } else {
-                        directOutbounds.add(elem to i)
-                    }
-                }
-
-                // Сначала разбираем одиночные профили, чтобы сохранить их настоящие имена (страны/города)
-                singleProfiles.forEach { (name, ob, idx) ->
-                    extractOutbound(ob, name, idx, isFromBalancer = false)
-                }
-                directOutbounds.forEach { (ob, idx) ->
-                    extractOutbound(ob, null, idx, isFromBalancer = false)
-                }
-                // Затем добавляем только уникальные узлы из балансировщиков (вроде «Автовыбор»)
-                multiProfiles.forEach { (name, obs, idx) ->
-                    obs.forEach { ob ->
-                        extractOutbound(ob, name, idx, isFromBalancer = true)
+                        extractOutbound(elem, null, i)
                     }
                 }
             } else {
                 val outbounds = JSONObject(jsonText).optJSONArray("outbounds") ?: return emptyList()
                 for (i in 0 until outbounds.length()) {
                     val obj = outbounds.optJSONObject(i) ?: continue
-                    extractOutbound(obj, null, i, isFromBalancer = false)
+                    extractOutbound(obj, null, i)
                 }
             }
-            if (duplicateCount > 0) {
-                VectorLogger.info("SubParser", "Дедупликация '$subName': убрано $duplicateCount дублей, осталось ${result.size}")
+            if (duplicateCount > 0 || internalSkipped > 0) {
+                VectorLogger.info(
+                    "SubParser",
+                    "Очистка '$subName': оставлено ${result.size}, дублей=$duplicateCount, служебных=$internalSkipped"
+                )
             }
         } catch (e: Exception) {
             VectorLogger.warn("SubParser", "Ошибка JSON-подписки: ${e.message}")
