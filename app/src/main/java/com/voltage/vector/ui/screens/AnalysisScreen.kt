@@ -151,6 +151,7 @@ fun AnalysisScreen(
     var copiedFeedback by remember { mutableStateOf(false) }
 
     val effectiveProxyPort = if (isConnected && activeSocksPort > 0) activeSocksPort else 0
+    var cachedExitCountry by remember(effectiveProxyPort) { mutableStateOf<String?>(null) }
 
     val allServices = remember(settings.customServices) {
         DEFAULT_CHECK_SERVICES + settings.customServices
@@ -161,8 +162,14 @@ fun AnalysisScreen(
     var selectedService by remember { mutableStateOf<ServiceCheckItem?>(null) }
 
     fun checkSingleService(item: ServiceCheckItem) = scope.launch {
+        val portSnapshot = effectiveProxyPort
         serviceStates[item.id] = ServiceCheckState(status = ServiceCheckStatus.CHECKING)
-        serviceStates[item.id] = performServiceCheck(item.url, effectiveProxyPort)
+        val country = if (item.id == "antigravity" || item.id == "gemini") {
+            cachedExitCountry ?: fetchExitCountryCode(portSnapshot)?.also { cachedExitCountry = it }
+        } else {
+            cachedExitCountry
+        }
+        serviceStates[item.id] = performServiceCheck(item.id, item.url, portSnapshot, country)
     }
 
     fun checkAllServices() {
@@ -173,9 +180,10 @@ fun AnalysisScreen(
             allServices.forEach { item ->
                 serviceStates[item.id] = ServiceCheckState(status = ServiceCheckStatus.CHECKING)
             }
+            val country = cachedExitCountry ?: fetchExitCountryCode(portSnapshot)?.also { cachedExitCountry = it }
             allServices.map { item ->
                 launch {
-                    serviceStates[item.id] = performServiceCheck(item.url, portSnapshot)
+                    serviceStates[item.id] = performServiceCheck(item.id, item.url, portSnapshot, country)
                 }
             }.joinAll()
             isCheckingServices = false
@@ -943,6 +951,13 @@ fun AnalysisScreen(
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                     )
+                    if (svc.id == "antigravity" || svc.id == "gemini") {
+                        Text(
+                            text = "Дополнительно учитывается регион выходного IP. Реальный доступ после входа также зависит от страны аккаунта Google и репутации IP (датацентры иногда ограничиваются).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -1230,7 +1245,37 @@ private fun normalizeServiceUrl(raw: String): String? {
     }.getOrNull()
 }
 
-private suspend fun performServiceCheck(url: String, socksPort: Int): ServiceCheckState = withContext(Dispatchers.IO) {
+private val GOOGLE_AI_BLOCKED_COUNTRIES = setOf("RU", "BY", "CN", "HK", "MO", "IR", "KP", "CU", "SY", "VE")
+
+private suspend fun fetchExitCountryCode(socksPort: Int): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val body = if (socksPort > 0) {
+            val res = httpViaSocks5("https://ipwho.is/", "GET", socksPort, readBody = true, timeoutMs = 5000)
+            if (res.code !in 200..299) return@runCatching null
+            res.body
+        } else {
+            val conn = (URL("https://ipwho.is/").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", "VoltVector")
+            }
+            conn.inputStream.bufferedReader().use { it.readText() }
+        }
+        val jsonStart = body.indexOf('{')
+        val jsonEnd = body.lastIndexOf('}')
+        val json = JSONObject(
+            if (jsonStart >= 0 && jsonEnd > jsonStart) body.substring(jsonStart, jsonEnd + 1) else body
+        )
+        json.optString("country_code").uppercase(Locale.US).takeIf { it.length == 2 }
+    }.getOrNull()
+}
+
+private suspend fun performServiceCheck(
+    serviceId: String,
+    url: String,
+    socksPort: Int,
+    exitCountry: String?
+): ServiceCheckState = withContext(Dispatchers.IO) {
     fun request(method: String): SimpleHttpResponse {
         return if (socksPort > 0) {
             httpViaSocks5(url, method, socksPort, readBody = false, timeoutMs = 6000)
@@ -1261,15 +1306,18 @@ private suspend fun performServiceCheck(url: String, socksPort: Int): ServiceChe
             val retry = runCatching { request("GET") }.getOrNull()
             if (retry != null) res = retry
         }
+        val isGoogleAi = serviceId == "antigravity" || serviceId == "gemini"
+        val blockedByCountry = isGoogleAi && exitCountry != null && exitCountry in GOOGLE_AI_BLOCKED_COUNTRIES
         val locLower = res.location.lowercase()
         val geoBlockedRedirect = locLower.contains("unsupported") ||
             locLower.contains("support.google.com/gemini") ||
             locLower.contains("google.com/sorry")
-        val ok = res.code in 200..399 && !geoBlockedRedirect
-        val detail = if (geoBlockedRedirect) {
-            "Регион не поддерживается"
-        } else {
-            "HTTP ${res.code}${if (socksPort > 0) " • VPN" else " • без VPN"}"
+        val ok = res.code in 200..399 && !geoBlockedRedirect && !blockedByCountry
+        val modeLabel = if (socksPort > 0) "VPN" else "без VPN"
+        val detail = when {
+            blockedByCountry -> "Регион $exitCountry не поддерживается ($modeLabel)"
+            geoBlockedRedirect -> "Регион не поддерживается ($modeLabel)"
+            else -> "HTTP ${res.code}${exitCountry?.let { " • $it" } ?: ""} • $modeLabel"
         }
         ServiceCheckState(
             status = if (ok) ServiceCheckStatus.OK else ServiceCheckStatus.FAIL,
