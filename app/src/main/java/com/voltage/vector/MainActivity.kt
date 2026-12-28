@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
     private var isConnected by mutableStateOf(false)
     private var isConnecting by mutableStateOf(false)
     private var connectedSinceMs by mutableLongStateOf(0L)
+    private var activeSocksPort by mutableIntStateOf(0)
     private var needsReconnect by mutableStateOf(false)
     private var settings by mutableStateOf(AppSettings())
     private var subscriptions by mutableStateOf<List<SubscriptionItem>>(emptyList())
@@ -165,12 +166,14 @@ class MainActivity : ComponentActivity() {
                 VectorVpnService.ACTION_STATE_CHANGED -> {
                     val running = intent.getBooleanExtra(VectorVpnService.EXTRA_IS_RUNNING, false)
                     val since = intent.getLongExtra(VectorVpnService.EXTRA_CONNECTED_SINCE, 0L)
+                    val port = intent.getIntExtra(VectorVpnService.EXTRA_SOCKS_PORT, 0)
                     isConnected = running
                     connectedSinceMs = if (running) {
                         if (since > 0L) since else System.currentTimeMillis()
                     } else {
                         0L
                     }
+                    activeSocksPort = if (running && port > 0) port else 0
                     isConnecting = false
                     needsReconnect = false
                     VectorLogger.info("VPN", if (running) "Туннель запущен" else "Туннель остановлен")
@@ -213,6 +216,11 @@ class MainActivity : ComponentActivity() {
         } else {
             0L
         }
+        activeSocksPort = if (isConnected) {
+            statePrefs.getInt(VectorVpnService.EXTRA_SOCKS_PORT, 0)
+        } else {
+            0
+        }
 
         val filter = IntentFilter().apply {
             addAction(VectorVpnService.ACTION_STATE_CHANGED)
@@ -240,6 +248,7 @@ class MainActivity : ComponentActivity() {
                     isConnected = isConnected,
                     isConnecting = isConnecting,
                     connectedSinceMs = connectedSinceMs,
+                    activeSocksPort = activeSocksPort,
                     needsReconnect = needsReconnect,
                     settings = settings,
                     subscriptions = subscriptions,
@@ -290,6 +299,11 @@ class MainActivity : ComponentActivity() {
             statePrefs.getLong(VectorVpnService.EXTRA_CONNECTED_SINCE, 0L)
         } else {
             0L
+        }
+        activeSocksPort = if (running) {
+            statePrefs.getInt(VectorVpnService.EXTRA_SOCKS_PORT, 0)
+        } else {
+            0
         }
         if (running) {
             isConnecting = false
@@ -405,6 +419,7 @@ private fun VoltVectorApp(
     isConnected: Boolean,
     isConnecting: Boolean,
     connectedSinceMs: Long,
+    activeSocksPort: Int,
     needsReconnect: Boolean,
     settings: AppSettings,
     subscriptions: List<SubscriptionItem>,
@@ -675,6 +690,7 @@ private fun VoltVectorApp(
                     )
                     3 -> AnalysisScreen(
                         isConnected = isConnected,
+                        activeSocksPort = activeSocksPort,
                         nodes = nodes,
                         settings = settings,
                         onUpdateSettings = onUpdateSettings

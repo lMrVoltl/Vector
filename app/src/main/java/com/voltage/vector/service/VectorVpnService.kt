@@ -39,6 +39,7 @@ class VectorVpnService : VpnService() {
 
         const val EXTRA_IS_RUNNING = "extra_is_running"
         const val EXTRA_CONNECTED_SINCE = "extra_connected_since"
+        const val EXTRA_SOCKS_PORT = "extra_socks_port"
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_NODE_NAME = "extra_node_name"
         const val EXTRA_BYEDPI_ARGS = "extra_byedpi_args"
@@ -80,6 +81,7 @@ class VectorVpnService : VpnService() {
     @Volatile private var singBoxHandle: ProcessHandle? = null
     @Volatile private var tproxyLogThread: Thread? = null
     @Volatile private var isRunning = false
+    @Volatile private var activeSocksPort: Int = 0
     @Volatile private var lastSingBoxError: String = ""
     @Volatile private var lastByeDpiError: String = ""
     @Volatile private var lastProbeError: String = ""
@@ -280,12 +282,13 @@ class VectorVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addDnsServer(tunDns)
 
-        if (enableIpv6) {
+        val usingSingBox = singBoxHandle != null
+        if (enableIpv6 || usingSingBox) {
             runCatching {
                 builder.addAddress("fd00:10::2", 126)
                 builder.addRoute("::", 0)
             }.onFailure {
-                emitLog("WARN", "TUN", "IPv6 не активирован: ${it.message}")
+                emitLog("WARN", "TUN", "IPv6-перехват не активирован: ${it.message}")
             }
         }
 
@@ -338,7 +341,7 @@ class VectorVpnService : VpnService() {
                     appendLine("tunnel:")
                     appendLine("  mtu: $mtu")
                     appendLine("  ipv4: 10.10.0.2")
-                    if (enableIpv6) {
+                    if (enableIpv6 || usingSingBox) {
                         appendLine("  ipv6: 'fd00:10::1'")
                     }
                     appendLine("socks5:")
@@ -354,6 +357,7 @@ class VectorVpnService : VpnService() {
 
             TProxyService.TProxyStartService(tproxyConf.absolutePath, pfd.fd)
             isRunning = true
+            activeSocksPort = socksPort
             startTproxyLogTailer(tproxyLog)
             emitLog("INFO", "Tunnel", "Мост TUN → 127.0.0.1:$socksPort активен (MTU $mtu, режим $mode)")
             notifyState(true)
@@ -756,6 +760,7 @@ class VectorVpnService : VpnService() {
 
     private fun stopTunnelInternal(stopService: Boolean, startId: Int = -1, gen: Int = -1) {
         isRunning = false
+        activeSocksPort = 0
         tproxyLogThread?.interrupt()
         tproxyLogThread = null
         runCatching { TProxyService.TProxyStopService() }
@@ -779,16 +784,19 @@ class VectorVpnService : VpnService() {
     @Suppress("DEPRECATION")
     private fun notifyState(running: Boolean) {
         val connectedSince = if (running) System.currentTimeMillis() else 0L
+        val socksPort = if (running) activeSocksPort else 0
         getSharedPreferences("vector_state", MODE_MULTI_PROCESS)
             .edit()
             .putBoolean(EXTRA_IS_RUNNING, running)
             .putLong(EXTRA_CONNECTED_SINCE, connectedSince)
+            .putInt(EXTRA_SOCKS_PORT, socksPort)
             .commit()
 
         sendBroadcast(Intent(ACTION_STATE_CHANGED).apply {
             setPackage(packageName)
             putExtra(EXTRA_IS_RUNNING, running)
             putExtra(EXTRA_CONNECTED_SINCE, connectedSince)
+            putExtra(EXTRA_SOCKS_PORT, socksPort)
         })
     }
 

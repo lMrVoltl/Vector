@@ -109,10 +109,16 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 import java.util.Locale
 import java.util.UUID
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 private data class IpCheckResult(
     val ip: String,
@@ -133,6 +139,7 @@ private data class ServiceCheckState(
 @Composable
 fun AnalysisScreen(
     isConnected: Boolean,
+    activeSocksPort: Int,
     nodes: List<ServerNode>,
     settings: AppSettings,
     onUpdateSettings: (AppSettings) -> Unit
@@ -142,6 +149,8 @@ fun AnalysisScreen(
     val scope = rememberCoroutineScope()
     var logFilter by remember { mutableStateOf<LogLevel?>(null) }
     var copiedFeedback by remember { mutableStateOf(false) }
+
+    val effectiveProxyPort = if (isConnected && activeSocksPort > 0) activeSocksPort else 0
 
     val allServices = remember(settings.customServices) {
         DEFAULT_CHECK_SERVICES + settings.customServices
@@ -153,19 +162,20 @@ fun AnalysisScreen(
 
     fun checkSingleService(item: ServiceCheckItem) = scope.launch {
         serviceStates[item.id] = ServiceCheckState(status = ServiceCheckStatus.CHECKING)
-        serviceStates[item.id] = performServiceCheck(item.url)
+        serviceStates[item.id] = performServiceCheck(item.url, effectiveProxyPort)
     }
 
     fun checkAllServices() {
         if (isCheckingServices) return
         scope.launch {
             isCheckingServices = true
+            val portSnapshot = effectiveProxyPort
             allServices.forEach { item ->
                 serviceStates[item.id] = ServiceCheckState(status = ServiceCheckStatus.CHECKING)
             }
             allServices.map { item ->
                 launch {
-                    serviceStates[item.id] = performServiceCheck(item.url)
+                    serviceStates[item.id] = performServiceCheck(item.url, portSnapshot)
                 }
             }.joinAll()
             isCheckingServices = false
@@ -437,7 +447,7 @@ fun AnalysisScreen(
                     .bounceClick(enabled = !isCheckingIp, scaleDown = 0.96f) {
                         scope.launch {
                             isCheckingIp = true
-                            ipResult = fetchPublicIpInfo()
+                            ipResult = fetchPublicIpInfo(effectiveProxyPort)
                             isCheckingIp = false
                         }
                     },
@@ -544,6 +554,11 @@ fun AnalysisScreen(
                                 text = if (checkedCount > 0) "$okCount из ${allServices.size}" else "${allServices.size} шт.",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (effectiveProxyPort > 0) "• VPN" else "• напрямую",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (effectiveProxyPort > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         TextButton(
@@ -966,35 +981,214 @@ fun AnalysisScreen(
     }
 }
 
-private suspend fun fetchPublicIpInfo(): IpCheckResult = withContext(Dispatchers.IO) {
+private data class SimpleHttpResponse(
+    val code: Int,
+    val location: String,
+    val body: String,
+    val elapsedMs: Int
+)
+
+private fun readExact(input: InputStream, count: Int): ByteArray {
+    val buf = ByteArray(count)
+    var offset = 0
+    while (offset < count) {
+        val read = input.read(buf, offset, count - offset)
+        if (read <= 0) error("Соединение закрыто при чтении ответа")
+        offset += read
+    }
+    return buf
+}
+
+private fun decodeChunkedIfNeeded(raw: String, isChunked: Boolean): String {
+    if (!isChunked) return raw
+    val out = StringBuilder()
+    var pos = 0
+    while (pos < raw.length) {
+        val crlf = raw.indexOf("\r\n", pos)
+        if (crlf < 0) break
+        val sizeStr = raw.substring(pos, crlf).substringBefore(";").trim()
+        val size = sizeStr.toIntOrNull(16) ?: break
+        if (size <= 0) break
+        val dataStart = crlf + 2
+        val dataEnd = (dataStart + size).coerceAtMost(raw.length)
+        out.append(raw.substring(dataStart, dataEnd))
+        pos = dataEnd + 2
+    }
+    return if (out.isNotEmpty()) out.toString() else raw
+}
+
+private fun httpViaSocks5(
+    urlStr: String,
+    method: String,
+    socksPort: Int,
+    readBody: Boolean,
+    timeoutMs: Int = 6000
+): SimpleHttpResponse {
     val start = System.currentTimeMillis()
-    runCatching {
-        val conn = (URL("https://ipwho.is/").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 6000
-            readTimeout = 6000
-            setRequestProperty("User-Agent", "VoltVector")
+    val parsed = URL(urlStr)
+    val isHttps = parsed.protocol.equals("https", ignoreCase = true)
+    val host = parsed.host
+    val port = if (parsed.port > 0) parsed.port else if (isHttps) 443 else 80
+    val path = buildString {
+        append(parsed.path.ifBlank { "/" })
+        if (!parsed.query.isNullOrBlank()) append("?").append(parsed.query)
+    }
+
+    val rawSock = Socket()
+    var tlsSock: SSLSocket? = null
+    try {
+        rawSock.soTimeout = timeoutMs
+        rawSock.connect(InetSocketAddress("127.0.0.1", socksPort), timeoutMs)
+
+        val rawOut = rawSock.getOutputStream()
+        val rawIn = rawSock.getInputStream()
+
+        // SOCKS5 приветствие: no-auth
+        rawOut.write(byteArrayOf(0x05, 0x01, 0x00))
+        rawOut.flush()
+        val greet = readExact(rawIn, 2)
+        if (greet[0].toInt() != 0x05 || greet[1].toInt() != 0x00) {
+            error("SOCKS5 отклонён")
         }
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
+
+        // SOCKS5 CONNECT с ATYP=DOMAINNAME (0x03) — DNS резолвится внутри sing-box!
+        val hostBytes = host.toByteArray(Charsets.UTF_8)
+        require(hostBytes.size in 1..255) { "Некорректный хост" }
+        val req = ByteArrayOutputStream().apply {
+            write(0x05) // VER
+            write(0x01) // CMD CONNECT
+            write(0x00) // RSV
+            write(0x03) // ATYP DOMAINNAME
+            write(hostBytes.size)
+            write(hostBytes)
+            write((port ushr 8) and 0xFF)
+            write(port and 0xFF)
+        }
+        rawOut.write(req.toByteArray())
+        rawOut.flush()
+
+        val respHead = readExact(rawIn, 4)
+        if (respHead[0].toInt() != 0x05 || respHead[1].toInt() != 0x00) {
+            error("SOCKS5 ошибка #${respHead[1].toInt() and 0xFF}")
+        }
+        when (respHead[3].toInt() and 0xFF) {
+            0x01 -> readExact(rawIn, 4 + 2)
+            0x04 -> readExact(rawIn, 16 + 2)
+            0x03 -> {
+                val len = readExact(rawIn, 1)[0].toInt() and 0xFF
+                readExact(rawIn, len + 2)
+            }
+            else -> error("Неизвестный ATYP")
+        }
+
+        val ioSock: Socket = if (isHttps) {
+            val s = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                .createSocket(rawSock, host, port, true) as SSLSocket
+            s.soTimeout = timeoutMs
+            s.startHandshake()
+            tlsSock = s
+            s
+        } else {
+            rawSock
+        }
+
+        val reqText = buildString {
+            append("$method $path HTTP/1.1\r\n")
+            append("Host: $host\r\n")
+            append("User-Agent: Mozilla/5.0 (Android) VoltVector\r\n")
+            append("Accept: */*\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        val out = ioSock.getOutputStream()
+        out.write(reqText.toByteArray(Charsets.ISO_8859_1))
+        out.flush()
+
+        val input = ioSock.getInputStream()
+        val headerBuf = ByteArrayOutputStream()
+        var matched = 0
+        val target = byteArrayOf('\r'.code.toByte(), '\n'.code.toByte(), '\r'.code.toByte(), '\n'.code.toByte())
+        while (matched < 4 && headerBuf.size() < 16384) {
+            val b = input.read()
+            if (b < 0) break
+            headerBuf.write(b)
+            if (b.toByte() == target[matched]) {
+                matched++
+            } else {
+                matched = if (b.toByte() == target[0]) 1 else 0
+            }
+        }
+        val headersRaw = headerBuf.toString(Charsets.ISO_8859_1.name())
+        val lines = headersRaw.split("\r\n")
+        val statusCode = lines.firstOrNull()?.split(" ")?.getOrNull(1)?.toIntOrNull()
+            ?: error("Пустой HTTP-ответ")
+        var location = ""
+        var isChunked = false
+        for (ln in lines.drop(1)) {
+            if (ln.startsWith("location:", ignoreCase = true)) {
+                location = ln.substringAfter(":").trim()
+            } else if (ln.startsWith("transfer-encoding:", ignoreCase = true) &&
+                ln.contains("chunked", ignoreCase = true)
+            ) {
+                isChunked = true
+            }
+        }
+
+        val body = if (readBody && method != "HEAD") {
+            val rawBody = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            decodeChunkedIfNeeded(rawBody, isChunked)
+        } else {
+            ""
+        }
         val elapsed = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
-        val json = JSONObject(body)
-        val ip = json.optString("ip")
-        val country = json.optString("country_code").ifBlank { json.optString("country") }
-        val city = json.optString("city")
-        val loc = listOf(country, city).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "OK" }
-        if (ip.isBlank()) error("Пустой ответ")
-        IpCheckResult(ip = ip, subtitle = loc, latencyMs = elapsed)
-    }.getOrElse {
-        runCatching {
-            val conn = (URL("https://api.ipify.org?format=json").openConnection() as HttpURLConnection).apply {
+        return SimpleHttpResponse(code = statusCode, location = location, body = body, elapsedMs = elapsed)
+    } finally {
+        runCatching { tlsSock?.close() }
+        runCatching { rawSock.close() }
+    }
+}
+
+private suspend fun fetchPublicIpInfo(socksPort: Int): IpCheckResult = withContext(Dispatchers.IO) {
+    val suffix = if (socksPort > 0) "VPN" else "без VPN"
+
+    fun fetchJson(url: String): Pair<String, Int> {
+        return if (socksPort > 0) {
+            val res = httpViaSocks5(url, "GET", socksPort, readBody = true, timeoutMs = 7000)
+            if (res.code !in 200..299) error("HTTP ${res.code}")
+            res.body to res.elapsedMs
+        } else {
+            val start = System.currentTimeMillis()
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 6000
                 readTimeout = 6000
                 setRequestProperty("User-Agent", "VoltVector")
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val elapsed = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
-            val ip = JSONObject(body).optString("ip")
+            body to elapsed
+        }
+    }
+
+    runCatching {
+        val (body, elapsed) = fetchJson("https://ipwho.is/")
+        val jsonStart = body.indexOf('{')
+        val jsonEnd = body.lastIndexOf('}')
+        val json = JSONObject(if (jsonStart >= 0 && jsonEnd > jsonStart) body.substring(jsonStart, jsonEnd + 1) else body)
+        val ip = json.optString("ip")
+        val country = json.optString("country_code").ifBlank { json.optString("country") }
+        val city = json.optString("city")
+        val loc = listOf(country, city).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "OK" }
+        if (ip.isBlank()) error("Пустой ответ")
+        IpCheckResult(ip = ip, subtitle = "$loc ($suffix)", latencyMs = elapsed)
+    }.getOrElse {
+        runCatching {
+            val (body, elapsed) = fetchJson("https://api.ipify.org?format=json")
+            val jsonStart = body.indexOf('{')
+            val jsonEnd = body.lastIndexOf('}')
+            val ip = JSONObject(
+                if (jsonStart >= 0 && jsonEnd > jsonStart) body.substring(jsonStart, jsonEnd + 1) else body
+            ).optString("ip")
             if (ip.isBlank()) error("Пустой ответ")
-            IpCheckResult(ip = ip, subtitle = "IP получен", latencyMs = elapsed)
+            IpCheckResult(ip = ip, subtitle = suffix, latencyMs = elapsed)
         }.getOrElse { err ->
             IpCheckResult(
                 ip = "Нет ответа",
@@ -1036,40 +1230,51 @@ private fun normalizeServiceUrl(raw: String): String? {
     }.getOrNull()
 }
 
-private suspend fun performServiceCheck(url: String): ServiceCheckState = withContext(Dispatchers.IO) {
-    fun request(method: String): Pair<Int, Int> {
-        val start = System.currentTimeMillis()
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            instanceFollowRedirects = false
-            connectTimeout = 5000
-            readTimeout = 5000
-            useCaches = false
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Android) VoltVector")
-        }
-        return try {
-            val code = conn.responseCode
-            val elapsed = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
-            code to elapsed
-        } finally {
-            conn.disconnect()
+private suspend fun performServiceCheck(url: String, socksPort: Int): ServiceCheckState = withContext(Dispatchers.IO) {
+    fun request(method: String): SimpleHttpResponse {
+        return if (socksPort > 0) {
+            httpViaSocks5(url, method, socksPort, readBody = false, timeoutMs = 6000)
+        } else {
+            val start = System.currentTimeMillis()
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                instanceFollowRedirects = false
+                connectTimeout = 5000
+                readTimeout = 5000
+                useCaches = false
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android) VoltVector")
+            }
+            try {
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location").orEmpty()
+                val elapsed = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+                SimpleHttpResponse(code = code, location = location, body = "", elapsedMs = elapsed)
+            } finally {
+                conn.disconnect()
+            }
         }
     }
 
     runCatching {
-        var (code, elapsed) = request("HEAD")
-        if (code == 405 || code == 403 || code == 400) {
+        var res = request("HEAD")
+        if (res.code == 405 || res.code == 403 || res.code == 400) {
             val retry = runCatching { request("GET") }.getOrNull()
-            if (retry != null) {
-                code = retry.first
-                elapsed = retry.second
-            }
+            if (retry != null) res = retry
         }
-        val ok = code in 200..399
+        val locLower = res.location.lowercase()
+        val geoBlockedRedirect = locLower.contains("unsupported") ||
+            locLower.contains("support.google.com/gemini") ||
+            locLower.contains("google.com/sorry")
+        val ok = res.code in 200..399 && !geoBlockedRedirect
+        val detail = if (geoBlockedRedirect) {
+            "Регион не поддерживается"
+        } else {
+            "HTTP ${res.code}${if (socksPort > 0) " • VPN" else " • без VPN"}"
+        }
         ServiceCheckState(
             status = if (ok) ServiceCheckStatus.OK else ServiceCheckStatus.FAIL,
-            latencyMs = elapsed,
-            detail = "HTTP $code"
+            latencyMs = res.elapsedMs,
+            detail = detail
         )
     }.getOrElse { err ->
         ServiceCheckState(

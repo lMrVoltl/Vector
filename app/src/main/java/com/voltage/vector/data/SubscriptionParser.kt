@@ -35,13 +35,14 @@ object SubscriptionParser {
     ): ParsedSubscriptionResult = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
         val userAgents = listOf(
-            "v2rayNG/1.9.16",
+            "Happ/2.4.0 (Android)",
             "HiddifyNext/2.0.5 (android)",
-            "Happ/2.4.0 (Android)"
+            "v2rayNG/1.9.16"
         )
 
         var lastResponse: FetchResponse? = null
         var lastError: Exception? = null
+        var bestResult: ParsedSubscriptionResult? = null
 
         for (ua in userAgents) {
             try {
@@ -64,7 +65,7 @@ object SubscriptionParser {
                 if (nodes.isNotEmpty()) {
                     val (usedBytes, totalBytes) = parseUserInfo(res.userInfo)
                     VectorLogger.info("SubParser", "Успешно ($ua): ${nodes.size} узлов для '$resolvedName'")
-                    return@withContext ParsedSubscriptionResult(
+                    val candidate = ParsedSubscriptionResult(
                         subscription = SubscriptionItem(
                             id = subId,
                             name = resolvedName,
@@ -76,6 +77,13 @@ object SubscriptionParser {
                         ),
                         nodes = nodes
                     )
+                    if (bestResult == null || candidate.nodes.size > bestResult.nodes.size) {
+                        bestResult = candidate
+                    }
+                    // Если UA вернул меньше 15 узлов — проверяем остальные UA (некоторые провайдеры режут список под конкретный клиент)
+                    if (candidate.nodes.size >= 15) {
+                        return@withContext candidate
+                    }
                 } else {
                     val preview = res.body.trim().take(120).replace("\n", " ")
                     VectorLogger.warn("SubParser", "0 узлов ($ua). Ответ: $preview")
@@ -84,6 +92,10 @@ object SubscriptionParser {
                 lastError = e
                 VectorLogger.warn("SubParser", "Сбой ($ua): ${e.localizedMessage}")
             }
+        }
+
+        if (bestResult != null) {
+            return@withContext bestResult
         }
 
         val bodyPreview = lastResponse?.body?.trim().orEmpty()
@@ -185,46 +197,77 @@ object SubscriptionParser {
 
     private fun parseJsonConfig(jsonText: String, subId: String, subName: String): List<ServerNode> {
         val result = mutableListOf<ServerNode>()
-        try {
-            val outbounds: JSONArray? = if (jsonText.startsWith("[")) {
-                JSONArray(jsonText)
-            } else {
-                JSONObject(jsonText).optJSONArray("outbounds")
+        val supportedTypes = setOf("vless", "vmess", "trojan", "shadowsocks", "ss", "hysteria2", "hy2", "tuic")
+
+        fun extractOutbound(obj: JSONObject, parentName: String?, fallbackIndex: Int) {
+            val rawType = (obj.optString("type").ifBlank { obj.optString("protocol") }).lowercase()
+            if (rawType !in supportedTypes) return
+
+            val displayType = when (rawType) {
+                "ss" -> "SHADOWSOCKS"
+                "hy2" -> "HYSTERIA2"
+                else -> rawType.uppercase()
             }
-            if (outbounds == null) return emptyList()
+            val tag = parentName?.takeIf { it.isNotBlank() }
+                ?: obj.optString("tag").takeIf { it.isNotBlank() }
+                ?: obj.optString("remarks").takeIf { it.isNotBlank() }
+                ?: "$displayType #${fallbackIndex + 1}"
 
-            val supportedTypes = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic")
-            for (i in 0 until outbounds.length()) {
-                val obj = outbounds.optJSONObject(i) ?: continue
-                val type = (obj.optString("type").ifBlank { obj.optString("protocol") }).lowercase()
-                if (type !in supportedTypes) continue
+            val settings = obj.optJSONObject("settings")
+            val server = obj.optString("server").ifBlank {
+                settings?.optJSONArray("vnext")?.optJSONObject(0)?.optString("address").orEmpty()
+            }.ifBlank {
+                settings?.optJSONArray("servers")?.optJSONObject(0)?.optString("address").orEmpty()
+            }
+            val port = obj.optInt("server_port", 0).takeIf { it > 0 }
+                ?: settings?.optJSONArray("vnext")?.optJSONObject(0)?.optInt("port", 0)?.takeIf { it > 0 }
+                ?: settings?.optJSONArray("servers")?.optJSONObject(0)?.optInt("port", 0)?.takeIf { it > 0 }
+                ?: 443
 
-                val tag = obj.optString("tag").ifBlank { "${type.uppercase()} #${i + 1}" }
-                val server = obj.optString("server").ifBlank {
-                    obj.optJSONObject("settings")
-                        ?.optJSONArray("vnext")?.optJSONObject(0)?.optString("address").orEmpty()
-                }
-                val port = obj.optInt("server_port", 0).takeIf { it > 0 }
-                    ?: obj.optJSONObject("settings")
-                        ?.optJSONArray("vnext")?.optJSONObject(0)?.optInt("port", 443)
-                    ?: 443
-
-                if (server.isNotBlank()) {
-                    result.add(
-                        ServerNode(
-                            id = UUID.randomUUID().toString(),
-                            name = tag,
-                            protocol = type.uppercase(),
-                            host = server,
-                            port = port,
-                            rawUri = obj.toString(),
-                            subscriptionId = subId,
-                            subscriptionName = subName
-                        )
+            if (server.isNotBlank()) {
+                result.add(
+                    ServerNode(
+                        id = UUID.randomUUID().toString(),
+                        name = tag.trim(),
+                        protocol = displayType,
+                        host = server.trim(),
+                        port = port,
+                        rawUri = obj.toString(),
+                        subscriptionId = subId,
+                        subscriptionName = subName
                     )
+                )
+            }
+        }
+
+        try {
+            if (jsonText.startsWith("[")) {
+                val arr = JSONArray(jsonText)
+                for (i in 0 until arr.length()) {
+                    val elem = arr.optJSONObject(i) ?: continue
+                    val nestedOutbounds = elem.optJSONArray("outbounds")
+                    if (nestedOutbounds != null) {
+                        val profileName = elem.optString("remarks")
+                            .ifBlank { elem.optString("tag") }
+                            .ifBlank { elem.optString("name") }
+                            .takeIf { it.isNotBlank() }
+                        for (j in 0 until nestedOutbounds.length()) {
+                            val ob = nestedOutbounds.optJSONObject(j) ?: continue
+                            extractOutbound(ob, profileName, i)
+                        }
+                    } else {
+                        extractOutbound(elem, null, i)
+                    }
+                }
+            } else {
+                val outbounds = JSONObject(jsonText).optJSONArray("outbounds") ?: return emptyList()
+                for (i in 0 until outbounds.length()) {
+                    val obj = outbounds.optJSONObject(i) ?: continue
+                    extractOutbound(obj, null, i)
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            VectorLogger.warn("SubParser", "Ошибка JSON-подписки: ${e.message}")
         }
         return result
     }
@@ -236,7 +279,11 @@ object SubscriptionParser {
         val serverRegex = Regex("""server:\s*["']?([^,"'\n}]+)["']?""")
         val portRegex = Regex("""port:\s*(\d+)""")
 
-        val blocks = yaml.substringAfter("proxies:").split(Regex("""(?m)^\s*-\s+"""))
+        val afterProxies = yaml.substringAfter("proxies:")
+        val nextSectionIdx = Regex("""(?m)^[a-zA-Z0-9_-]+:""").find(afterProxies)?.range?.first
+        val proxiesSection = if (nextSectionIdx != null) afterProxies.substring(0, nextSectionIdx) else afterProxies
+
+        val blocks = proxiesSection.split(Regex("""(?m)^\s*-\s+"""))
         blocks.drop(1).forEachIndexed { idx, block ->
             val server = serverRegex.find(block)?.groupValues?.get(1)?.trim() ?: return@forEachIndexed
             val port = portRegex.find(block)?.groupValues?.get(1)?.toIntOrNull() ?: 443
@@ -378,12 +425,12 @@ object SubscriptionParser {
             "SS #$fallbackIndex"
         }
 
-        val hostPort = if (mainPart.contains("@")) {
+        val hostPort = (if (mainPart.contains("@")) {
             mainPart.substringAfter("@").substringBefore("?")
         } else {
             val decoded = decodeBase64Flexible(mainPart.substringBefore("?")) ?: return null
             decoded.substringAfter("@")
-        }
+        }).trimEnd('/')
 
         val host = hostPort.substringBeforeLast(":").trim('[', ']')
         val port = hostPort.substringAfterLast(":").toIntOrNull() ?: 443

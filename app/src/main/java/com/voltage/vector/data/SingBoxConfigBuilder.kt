@@ -120,7 +120,14 @@ object SingBoxConfigBuilder {
             } else {
                 skippedCount++
                 if (warnings.size < 10) {
-                    warnings.add("Пропущен узел '${node.name}' (${node.protocol}): неподдерживаемый или битый формат")
+                    val lower = node.rawUri.lowercase()
+                    val reason = when {
+                        "type=xhttp" in lower || "\"network\":\"xhttp\"" in lower -> "транспорт xhttp не поддерживается sing-box v1.10.7"
+                        "type=splithttp" in lower || "\"network\":\"splithttp\"" in lower -> "транспорт splithttp не поддерживается sing-box v1.10.7"
+                        "type=kcp" in lower || "type=mkcp" in lower -> "транспорт kcp не поддерживается"
+                        else -> "неподдерживаемый или битый формат"
+                    }
+                    warnings.add("Пропущен узел '${node.name}' (${node.protocol}): $reason")
                 }
             }
         }
@@ -277,6 +284,14 @@ object SingBoxConfigBuilder {
                 put(JSONObject().apply {
                     put("ip_is_private", true)
                     put("outbound", "direct")
+                })
+            }
+
+            if (!settings.enableIpv6) {
+                // Предотвращаем утечку IPv6 мимо туннеля на dual-stack операторах
+                put(JSONObject().apply {
+                    put("ip_cidr", JSONArray(listOf("::/0")))
+                    put("outbound", "block")
                 })
             }
 
